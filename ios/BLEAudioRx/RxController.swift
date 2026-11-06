@@ -1,4 +1,4 @@
-import BLEAudioKit
+@preconcurrency import BLEAudioKit
 import CallKit
 import Foundation
 import UIKit
@@ -7,8 +7,20 @@ import UIKit
 struct RxSnapshot {
     var linkKind = LinkKind.virtual
     var connection = LinkState.idle.label
+    var linkReady = false
     var peripheralName = ""
+    var mtu = 0
+    var disconnects = 0
+    // 裝置（以裝置為準，ADR 0003）
+    var device: StatusSnapshot?
+    var deviceInfo: DeviceInfo?
+    var lastError: String?
+    var lastWarning: String?
+    // 本次接收
+    var liveFile: RecordingMeta?
+    // 統計
     var received: UInt64 = 0
+    var receivedFrames: UInt64 = 0
     var lost: UInt64 = 0
     var duplicates: UInt64 = 0
     var outOfOrder: UInt64 = 0
@@ -17,30 +29,39 @@ struct RxSnapshot {
     var lastSeq: UInt32?
     var kBps1s: Double = 0
     var kBpsAvg: Double = 0
-    var mtu = 0
-    var disconnects = 0
+    // 系統
     var appState = "active"
     var callState = "none"
     var logFile = ""
-    var deviceStreaming: Bool?
 }
 
-/// App 端邏輯：透過 `DeviceLink` 與裝置溝通（虛擬裝置或 BLE），統計收包並寫 log。
-/// 不知道底下是哪種傳輸；所有事件都在 `queue` 上處理，畫面每秒更新一次。
-final class RxController: NSObject, ObservableObject {
+/// App 端邏輯（協定 v0.2）：透過 `DeviceLink` 送指令、收狀態與事件、把即時串流存成 `.baf`、統計並寫 log。
+/// 不知道底下是哪種傳輸；所有事件都在 `queue` 上處理。
+/// 狀態只在 `queue` 上讀寫（序列化），所以標為 @unchecked Sendable。
+final class RxController: NSObject, ObservableObject, @unchecked Sendable {
     @Published private(set) var snapshot = RxSnapshot()
+    /// 虛擬裝置的電子紙 / LED / 按鍵（只有虛擬裝置時有內容）。
+    let panel: VirtualPanelModel
+    let store: RecordingStore
 
     private let queue = DispatchQueue(label: "ble-audio-rx.controller")
     private var link: DeviceLink!
     private var virtualLink: LoopbackLink?
     private var bleLink: BLELink?
 
-    private var wantStreaming = true // 連上後自動送「開始」
     private var stats = StatsTracker()
     private var logger = StatsLogger()
     private var context = LogContext()
+    private let recorder = LiveRecorder()
     private var disconnects = 0
-    private var deviceStreaming: Bool?
+    private var device: StatusSnapshot?
+    private var deviceInfo: DeviceInfo?
+    private var lastError: String?
+    private var lastWarning: String?
+    private var initialSource = VirtualSourceKind.speech
+
+    private var nextReqID: UInt8 = 1
+    private var pendingRequests: [UInt8: (op: ProtocolV2.Opcode, sent: Date)] = [:]
 
     private var windowBytes: UInt64 = 0
     private var windowStart = Date()
@@ -51,6 +72,7 @@ final class RxController: NSObject, ObservableObject {
     private let callObserver = CXCallObserver()
 
     private static let linkKindKey = "linkKind"
+    private static let sourceKey = "virtualSource"
 
     /// 模擬器沒有藍牙，預設用虛擬裝置；實機預設 BLE。
     static var defaultLinkKind: LinkKind {
@@ -61,15 +83,25 @@ final class RxController: NSObject, ObservableObject {
         #endif
     }
 
+    @MainActor
     override init() {
         let saved = UserDefaults.standard.string(forKey: Self.linkKindKey).flatMap(LinkKind.init(rawValue:))
         let kind = saved ?? Self.defaultLinkKind
+        store = RecordingStore()
+        panel = VirtualPanelModel()
+        panel.sourceKind = VirtualSourceKind(rawValue: UserDefaults.standard.string(forKey: Self.sourceKey) ?? "") ?? .speech
+        initialSource = panel.sourceKind
         super.init()
+        recorder.onFinish = { [weak self] m in
+            self?.logEvent("file_closed", detail: "\(m.fileName) frames=\(m.frames) lost=\(m.lostFrames) complete=\(m.complete)")
+            Task { @MainActor in self?.store.reload() }
+        }
         // 在 queue 上建立並設好 delegate，避免 BLELink 的狀態還原回呼早於 delegate 設定。
         // BLELink 必須在 App 啟動時建立才能接手狀態還原。
         queue.sync {
             link = makeLink(kind)
             link.delegate = self
+            recorder.deviceName = link.deviceName
         }
         callObserver.setDelegate(self, queue: queue)
         observeAppState()
@@ -78,17 +110,56 @@ final class RxController: NSObject, ObservableObject {
             self.logEvent("app_launch", detail: "link=\(kind.rawValue)")
             self.publish()
         }
+        link.connect()
     }
 
     private func makeLink(_ kind: LinkKind) -> DeviceLink {
         switch kind {
         case .virtual:
-            if virtualLink == nil { virtualLink = LoopbackLink(queue: queue) }
+            if virtualLink == nil { virtualLink = makeVirtualLink() }
             return virtualLink!
         case .ble:
             if bleLink == nil { bleLink = BLELink(queue: queue) }
             return bleLink!
         }
+    }
+
+    /// 虛擬裝置：把畫面 / LED 事件接到 panel，panel 的按鍵接回裝置（都經過 queue）。
+    private func makeVirtualLink() -> LoopbackLink {
+        let l = LoopbackLink(queue: queue)
+        let d = l.device
+        let panel = self.panel
+        let q = queue
+        d.setSource(Self.makeSource(initialSource))
+        // DispatchQueue.main（而非 Task）保證畫面事件依序抵達。
+        d.onUIChange = { ui, refresh in
+            DispatchQueue.main.async { MainActor.assumeIsolated { panel.receive(ui, refresh) } }
+        }
+        d.onFlash = { f in DispatchQueue.main.async { MainActor.assumeIsolated { panel.flash(f) } } }
+        d.onLog = { [weak self] msg in self?.logEvent("device_log", detail: msg) }
+        let ui = d.ui
+        DispatchQueue.main.async { [weak self] in MainActor.assumeIsolated {
+            panel.receive(ui, .full)
+            panel.onPower = { pressed in q.async { d.setPowerButton(pressed: pressed) } }
+            panel.onTouch = { q.async { d.touch() } }
+            panel.onOutOfRange = { out in l.setOutOfRange(out) }
+            panel.onSource = { [weak self] kind in
+                UserDefaults.standard.set(kind.rawValue, forKey: Self.sourceKey)
+                q.async {
+                    d.setSource(Self.makeSource(kind))
+                    self?.logEvent("virtual_source", detail: kind.rawValue)
+                }
+            }
+        } }
+        return l
+    }
+
+    private static func makeSource(_ kind: VirtualSourceKind) -> AudioSource {
+        if kind == .speech, let url = Bundle.main.url(forResource: "demo-zh", withExtension: "wav"),
+           let s = try? FileSource(url: url) {
+            return s
+        }
+        return ToneSource()
     }
 
     // MARK: - 使用者操作
@@ -103,15 +174,19 @@ final class RxController: NSObject, ObservableObject {
             self.link.delegate = nil
             self.link = self.makeLink(kind)
             self.link.delegate = self
-            self.deviceStreaming = nil
+            self.recorder.deviceName = self.link.deviceName
+            self.device = nil
+            self.deviceInfo = nil
             UserDefaults.standard.set(kind.rawValue, forKey: Self.linkKindKey)
             self.logEvent("link_switch", detail: kind.rawValue)
             self.publish()
+            self.link.connect()
         }
     }
 
-    func sendStart() { queue.async { self.wantStreaming = true; self.link.sendControl(Data([AudioProtocol.Opcode.start.rawValue])) } }
-    func sendStop() { queue.async { self.wantStreaming = false; self.link.sendControl(Data([AudioProtocol.Opcode.stop.rawValue])) } }
+    func startRecording() { send(.startRecording) }
+    func stopRecording() { send(.stopRecording) }
+    func addMarker() { send(.addMarker) }
 
     func resetStats() {
         queue.async {
@@ -132,10 +207,79 @@ final class RxController: NSObject, ObservableObject {
         }
     }
 
-    // MARK: - 統計與 log
+    // MARK: - Control
+
+    private func send(_ cmd: Command) {
+        queue.async {
+            guard self.link.state == .ready else {
+                self.lastError = "未連線，無法送出指令"
+                self.publish()
+                return
+            }
+            let req = self.nextReqID
+            self.nextReqID &+= 1
+            self.pendingRequests[req] = (cmd.opcode, Date())
+            self.lastError = nil
+            self.link.sendControl(cmd.encode(reqID: req))
+            self.logEvent("cmd", detail: "\(cmd) req=\(req)")
+        }
+    }
+
+    /// 連上後：確認協定版本 → 對時 → 讀狀態（ble-gatt.md「App 連線後」）。
+    private func handshake() {
+        pendingRequests.removeAll()
+        send(.getInfo)
+        let tz = Int16(TimeZone.current.secondsFromGMT() / 60)
+        send(.setTime(unix: UInt32(Date().timeIntervalSince1970), tzOffsetMin: tz))
+        send(.getStatus)
+    }
+
+    private func handleMessage(_ m: DeviceMessage) {
+        switch m {
+        case let .status(s):
+            applyStatus(s)
+        case let .response(r):
+            let req = pendingRequests.removeValue(forKey: r.reqID)
+            let name = r.opcode.map { "\($0)" } ?? String(format: "0x%02X", r.rawOpcode)
+            logEvent("response", detail: "\(name) req=\(r.reqID) result=\(r.result)")
+            if r.result != .ok {
+                lastError = "\(Self.label(r.opcode))失敗：\(Self.label(r.result))"
+            }
+            switch r.body {
+            case let .info(i):
+                deviceInfo = i
+                if i.protoMajor != ProtocolV2.versionMajor || i.protoMinor != ProtocolV2.versionMinor {
+                    lastWarning = "裝置協定 v\(i.protoMajor).\(i.protoMinor)，App 是 v\(ProtocolV2.versionMajor).\(ProtocolV2.versionMinor)"
+                }
+            case let .status(s): applyStatus(s)
+            default: break
+            }
+            _ = req
+        case let .sessionStarted(session, startUnix, source):
+            logEvent("session_started", detail: "session=\(session) source=\(source)")
+            recorder.sessionStarted(session: session, startUnix: startUnix)
+        case let .sessionStopped(session, frames, reason, source):
+            logEvent("session_stopped", detail: "session=\(session) frames=\(frames) reason=\(reason) source=\(source)")
+            recorder.sessionStopped(session: session, frames: frames)
+        case let .marker(session, frame, index, source):
+            logEvent("marker", detail: "session=\(session) frame=\(frame) #\(index) source=\(source)")
+            recorder.marker(session: session, frame: frame)
+        case let .warning(w):
+            lastWarning = Self.label(w)
+            logEvent("warning", detail: "\(w)")
+        }
+        publish()
+    }
+
+    private func applyStatus(_ s: StatusSnapshot) {
+        device = s
+        recorder.status(s)
+    }
+
+    // MARK: - 音訊
 
     private func handleAudio(_ data: Data) {
-        guard let packet = AudioPacket.decode(data) else {
+        guard let packet = StreamPacket.decode(data) else {
             logEvent("bad_packet", detail: "len=\(data.count)")
             return
         }
@@ -143,13 +287,14 @@ final class RxController: NSObject, ObservableObject {
         stats.record(packet, byteCount: data.count)
         windowBytes += UInt64(data.count)
         if stats.lost > lostBefore {
-            logEvent("gap", detail: "seq=\(packet.seq) missing=\(stats.lost - lostBefore)")
+            logEvent("gap", detail: "session=\(packet.session) seq=\(packet.seq) missing=\(stats.lost - lostBefore)")
         }
+        recorder.handle(packet)
         // 背景時計時器可能不跑，靠收包順便寫每秒統計。
         tick()
     }
 
-    /// 每秒更新吞吐量、寫一行 stat、更新畫面。由計時器與收包觸發（取先到者）。
+    /// 每秒更新吞吐量、寫一行 stat、檢查逾時、更新畫面。由計時器與收包觸發（取先到者）。
     private func tick() {
         let now = Date()
         let dt = now.timeIntervalSince(windowStart)
@@ -160,6 +305,12 @@ final class RxController: NSObject, ObservableObject {
         }
         if now.timeIntervalSince(lastLogRow) >= 1 {
             lastLogRow = now
+            for (req, p) in pendingRequests where now.timeIntervalSince(p.sent) > 3 {
+                pendingRequests[req] = nil
+                lastError = "\(Self.label(p.op))逾時（3 秒沒有回應）"
+                logEvent("cmd_timeout", detail: "\(p.op) req=\(req)")
+            }
+            recorder.periodicSave()
             logger.write(event: "stat", context: context, stats: stats, kBps1s: kBps1s,
                          kBpsAvg: averageKBps, mtu: link.mtu)
             publish()
@@ -173,15 +324,24 @@ final class RxController: NSObject, ObservableObject {
 
     private func logEvent(_ event: String, detail: String = "") {
         logger.write(event: event, context: context, stats: stats, kBps1s: kBps1s,
-                     kBpsAvg: averageKBps, mtu: link.mtu, detail: detail)
+                     kBpsAvg: averageKBps, mtu: link?.mtu ?? 0, detail: detail)
     }
 
     private func publish() {
         var s = RxSnapshot()
         s.linkKind = link.kind
         s.connection = link.state.label
+        s.linkReady = link.state == .ready
         s.peripheralName = link.deviceName
+        s.mtu = link.mtu
+        s.disconnects = disconnects
+        s.device = device
+        s.deviceInfo = deviceInfo
+        s.lastError = lastError
+        s.lastWarning = lastWarning
+        s.liveFile = recorder.meta
         s.received = stats.received
+        s.receivedFrames = stats.receivedFrames
         s.lost = stats.lost
         s.duplicates = stats.duplicates
         s.outOfOrder = stats.outOfOrder
@@ -190,12 +350,9 @@ final class RxController: NSObject, ObservableObject {
         s.lastSeq = stats.lastSeq
         s.kBps1s = kBps1s
         s.kBpsAvg = averageKBps
-        s.mtu = link.mtu
-        s.disconnects = disconnects
         s.appState = context.appState
         s.callState = context.callState
         s.logFile = logger.fileName
-        s.deviceStreaming = deviceStreaming
         DispatchQueue.main.async { self.snapshot = s }
     }
 
@@ -229,6 +386,52 @@ final class RxController: NSObject, ObservableObject {
             }
         }
     }
+
+    // MARK: - 顯示文字
+
+    static func label(_ op: ProtocolV2.Opcode?) -> String {
+        switch op {
+        case .startRecording: "開始錄音"
+        case .stopRecording: "停止錄音"
+        case .addMarker: "加標記"
+        case .setTime: "對時"
+        case .getInfo: "讀取裝置資訊"
+        case .getStatus: "讀取狀態"
+        case .none: "未知指令"
+        default: "\(op!)"
+        }
+    }
+
+    static func label(_ r: ProtocolV2.Result) -> String {
+        switch r {
+        case .ok: "成功"
+        case .invalidState: "裝置目前狀態不允許"
+        case .noSpace: "裝置空間不足"
+        case .storageError: "裝置儲存錯誤"
+        case .unsupported: "裝置不支援"
+        case .busy: "裝置忙碌中"
+        case .notFound: "找不到"
+        case .badParam: "參數錯誤"
+        case .unknownOpcode: "裝置不認得此指令"
+        }
+    }
+
+    static func label(_ w: ProtocolV2.Warning) -> String {
+        switch w {
+        case .batteryLow: "裝置電量低"
+        case .storageNearlyFull: "裝置空間快滿"
+        case .storageError: "裝置儲存錯誤"
+        case .storageFull: "裝置空間已滿"
+        }
+    }
+
+    static func label(_ s: ProtocolV2.Source) -> String {
+        switch s {
+        case .device: "裝置按鍵"
+        case .app: "App"
+        case .auto: "裝置自動"
+        }
+    }
 }
 
 // MARK: - DeviceLinkDelegate（在 queue 上）
@@ -237,10 +440,7 @@ extension RxController: DeviceLinkDelegate {
     func link(_ link: DeviceLink, didChangeState state: LinkState) {
         guard link === self.link else { return }
         logEvent("conn_state", detail: state.label)
-        if state != .ready { deviceStreaming = nil }
-        if state == .ready && wantStreaming {
-            link.sendControl(Data([AudioProtocol.Opcode.start.rawValue]))
-        }
+        if state == .ready { handshake() }
         publish()
     }
 
@@ -250,10 +450,12 @@ extension RxController: DeviceLinkDelegate {
     }
 
     func link(_ link: DeviceLink, didReceiveStatus data: Data) {
-        guard link === self.link, let st = DeviceStatus.decode(data) else { return }
-        deviceStreaming = st.streaming
-        logEvent("device_status", detail: "streaming=\(st.streaming) sent=\(st.sent)")
-        publish()
+        guard link === self.link else { return }
+        guard let m = DeviceMessage.decode(data) else {
+            logEvent("bad_status", detail: data.map { String(format: "%02X", $0) }.joined(separator: " "))
+            return
+        }
+        handleMessage(m)
     }
 
     func link(_ link: DeviceLink, event: String, detail: String) {

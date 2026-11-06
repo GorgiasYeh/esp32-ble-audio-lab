@@ -4,19 +4,22 @@
 
 ## 執行
 ```sh
-./run.sh              # 等 iPhone 寫 Control 0x01 才開始推封包
-./run.sh --autostart  # 有人訂閱 Audio 就自動開始（用 LightBlue 等工具測時方便）
+./run.sh              # 等 App 送「開始錄音」
+./run.sh --autostart  # 有人訂閱 Audio 就自動開始錄音（等同按一下 PWR；用 LightBlue 等工具測時方便）
+./run.sh --wav ~/Desktop/demo.wav  # 音訊來源改用固定音檔（預設合成訊號）
 ```
 Ctrl-C 結束。第一次執行 macOS 會詢問藍牙權限，請允許。
 
 `run.sh` 會把執行檔包成 `.build/MacSim.app` 再用 `open` 啟動。原因：macOS TCC 把藍牙權限算在「負責的父程式」（Terminal、IDE）上，直接跑 `swift run` 可能因父程式沒有 `NSBluetoothAlwaysUsageDescription` 被系統終止（crash report 會寫 `namespace: TCC`）。
 
-## 行為
-- 廣播名稱 `BLEAudioSim`，service `1C4854DF-…`。
-- 收到 0x01：seq 歸零，每 20ms 推一個 70 bytes 封包（10 bytes header + 60 bytes 假 payload）。
-- 收到 0x02 或所有訂閱者離開：停止。
-- `updateValue` 回傳 false（傳送佇列滿）時暫存，等 `peripheralManagerIsReady` 補送，**不跳 seq**；所以 iPhone 端看到的缺口是 BLE/系統造成的真缺口。暫存超過 3000 個（60 秒）才丟最舊的，並計入 `dropped`。
-- 終端機每秒印 `seq / sent / pending / maxPending / queueFull / dropped / subs`。
+## 行為（協定 v0.2）
+- 廣播名稱 `BLEAudioSim`，service `1C4854DF-…`；GATT 有 Audio、Control、Status、File（P3 才送資料）。
+- 裝置行為都在共用套件的 `VirtualDevice`：Control `startRecording` / `stopRecording` / `addMarker` / `setTime` / `getInfo` / `getStatus`，每個指令在 Status 回一則回應；開始 / 停止 / 標記時發出事件。
+- 錄音時每 20 ms 從音訊來源（預設合成訊號，`--wav` 改用音檔）取 PCM，用 AudioToolbox 編成 24 kbps Opus，存在記憶體並即時推送（每包一個 frame，約 71 bytes）。
+- iPhone 斷線時**照常錄音**（狀態以裝置為準）；重連後從目前的 frame 繼續送。
+- `updateValue` 回傳 false（傳送佇列滿）時暫存，等 `peripheralManagerIsReady` 補送，**不跳 seq**；暫存超過 3000 個（60 秒）才丟最舊的，並計入 `dropped`。
+- mac-sim 沒有實體按鍵，從 App 下指令即可；PWR / 觸控的行為在 iOS 模擬器的虛擬裝置面板測。
+- 終端機錄音中每秒印 `session / frames / markers / sent / pending / maxPending / queueFull / dropped / subs`。
 
 ## 檔案
 | 檔案 | 內容 |

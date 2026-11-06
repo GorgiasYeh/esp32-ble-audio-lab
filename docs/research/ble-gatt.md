@@ -4,7 +4,7 @@ v0.2 是 App、mac-sim / 虛擬裝置、ESP32 韌體三方的合約（ADR 0002�
 - 程式碼：`shared/BLEAudioKit/Sources/BLEAudioKit/ProtocolV2.swift`
 - 位元組範例測試：`shared/BLEAudioKit/Tests/BLEAudioKitTests/ProtocolV2Tests.swift`（韌體單元測試用同一組向量）
 
-E0.5 用的 v0.1 留在文末「附錄：v0.1」，P2 改用 v0.2 後移除。
+E0.5 用的 v0.1 已在 P2 移除（見 git 歷史 c0c3903 以前的版本）。
 
 ## 原則
 - 音訊當作**資料**走自訂 GATT，不做成 HFP / 藍牙麥克風，避免通話時被系統接管。
@@ -159,7 +159,8 @@ UUID 以 `uuidgen` 產生（2026-11-06）。
 
 - 標記另存（韌體自訂，例如 `NNNNNNNN.mrk`），透過 `getMarkers` 讀取。
 - CRC32：IEEE 802.3 多項式（與 zlib `crc32()` 相同），`"123456789"` → `0xCBF43926`。
-- App 讀回後轉成 Opus `.ogg` 存檔（P2 定案）。
+- **len = 0 代表遺失的 frame**：裝置自己的檔案不會出現；App 用即時串流存檔時，以此佔住收不到的 frame，保持時間對齊（解碼時補 20 ms 靜音）。
+- App 以 `.baf` 為正本，分享 / 匯出時才轉 `.m4a`（ADR 0005）。
 
 ## 流程
 
@@ -213,9 +214,3 @@ UUID 以 `uuidgen` 產生（2026-11-06）。
 - 一包合併幾個 frame 最划算（E4 量測連線間隔、2M PHY 後決定）
 - 加密：LE Secure Connections 配對與 bonding（配對畫面已在 device-ux.md 規劃）
 - `readFile` 的傳送速度：是否用 Write Without Response 的流量控制，或改 L2CAP CoC（E4 之後評估）
-
-## 附錄：v0.1（E0.5，P2 後移除）
-- Audio：`seq u32, timestamp u32（開始後毫秒）, flags u8（bit0 補傳、bit1 段開始）, len u8` + payload；E0.5 模擬器每 20 ms 一包、payload 60 bytes 假資料，共 70 bytes，需 MTU ≥ 73。
-- Control：`0x01` 開始串流、`0x02` 停止、`0x10` 補傳（未實作）。
-- Status：`state u8（0 閒置 / 1 串流中）, sent u32`。
-- 程式碼：`shared/BLEAudioKit/Sources/BLEAudioKit/Protocol.swift`（`AudioPacket`、`DeviceStatus`）。

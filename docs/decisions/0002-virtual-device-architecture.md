@@ -26,5 +26,5 @@ E0.5 的 mac-sim 與 iOS App 共用 `Protocol.swift`，但裝置邏輯寫死在 
 - App 大部分功能可在 iOS 模擬器與 `swift test` 開發、測試，不依賴實機。
 - 協定規格成為 App、mac-sim、韌體三方的合約，任何改動要先改 `ble-gatt.md`。
 - 原 `mac-sim/Sources/MacSim/Protocol.swift` 與 `ios/BLEAudioRx/StatsTracker.swift` 已搬進套件；iOS 的 `BLEManager` 拆成套件內的 `BLELink` 與 App 的 `RxController`。
-- `VirtualDevice` 目前只有 E0.5 的串流行為；畫面模型、錄音狀態機、儲存等在 P2 之後加入。
+- P2 起 `VirtualDevice` 實作協定 v0.2：錄音狀態機、PWR 鍵 / 觸控、LED 與畫面模型（`DeviceUI`）、Opus 串流；檔案讀取、補傳、故障注入在 P3 / P4 加入。
 - `VirtualDevice` 的行為不等於真實硬體（無線干擾、時序、耗電），背景 / 通話等情境仍需在實機重測（P5）。

@@ -5,126 +5,330 @@ public protocol VirtualDeviceTransport: AnyObject {
     /// 送出 Audio notify。回傳 false 代表傳送佇列滿，稍後會收到 `transportReady()`。
     func sendAudio(_ data: Data) -> Bool
     func sendStatus(_ data: Data)
+    /// 裝置開關機（關機時應中斷連線、停止廣播）。
+    func devicePowerChanged(on: Bool)
 }
 
-/// 與傳輸無關的裝置邏輯：Control 指令、串流狀態機、背壓佇列。
-/// 之後 ESP32 韌體要實作相同行為（規格：docs/research/ble-gatt.md）。
+public extension VirtualDeviceTransport {
+    func devicePowerChanged(on: Bool) {}
+}
+
+/// 與傳輸無關的裝置邏輯（協定 v0.2）：錄音狀態機、PWR 鍵與觸控、LED / 畫面模型、
+/// Control 指令與回應、即時串流與背壓。韌體要實作相同行為
+/// （規格：docs/research/ble-gatt.md、docs/research/device-ux.md）。
 /// 所有方法都必須在建立時傳入的 queue 上呼叫。
 public final class VirtualDevice {
     public struct Config {
-        public var frameIntervalMs = AudioProtocol.frameIntervalMs
-        public var payloadSize = AudioProtocol.fakePayloadSize
+        public var firmware = "virtual-0.2"
+        public var name = "VirtualDevice"
         /// 背壓佇列上限（超過就丟最舊的，計入 droppedLocal）。預設 60 秒。
         public var pendingLimit = 3000
-        /// 有人訂閱 Audio 就自動開始（不等 Control 0x01）。
-        public var autostartOnSubscribe = false
-        /// false 時不啟動計時器，由測試呼叫 `emitFrame()`。
+        /// false 時不啟動 20 ms 計時器，由測試呼叫 `tick()`。
         public var usesTimer = true
+        public var shortPressMaxMs = 1000
+        public var longPressMs = 1500
+        public var infoPageSeconds = 10.0
+        public var markerMinIntervalMs = 1000
+        public var batteryPercent = 87
+        /// 模擬 SD 卡可錄的總分鐘數。
+        public var storageMinutes = 600
+        public var firstSession: UInt32 = 1
+        public var makeSource: () -> AudioSource = { ToneSource() }
+        /// 每段重新建立編碼器。Opus 不可用時退回假資料。
+        public var makeEncoder: () -> FrameEncoder = {
+            (try? OpusEncoder(bitrate: 24000)) ?? FakeEncoder()
+        }
 
         public init() {}
     }
 
+    public struct Recording: Equatable {
+        public var session: UInt32
+        public var startUnix: UInt32
+        public var frames: [Data]
+        public var markers: [UInt32]
+    }
+
     public weak var transport: VirtualDeviceTransport?
     public var onLog: ((String) -> Void)?
+    /// 畫面模型與這次刷新方式（狀態有變才呼叫）。
+    public var onUIChange: ((DeviceUI, EPaperRefresh) -> Void)?
+    public var onFlash: ((DeviceUI.Flash) -> Void)?
 
-    public private(set) var streaming = false
-    public private(set) var seq: UInt32 = 0
+    // MARK: 狀態（唯讀）
+
+    public private(set) var poweredOn = true
+    public private(set) var recording: Recording?
+    /// 已結束、尚未被 App 刪除的段（模擬 SD 卡；P3 起可列檔、讀檔）。
+    public private(set) var storedRecordings: [Recording] = []
+    public private(set) var subscriberCount = 0
+    public private(set) var timeOffset: TimeInterval?
+    public private(set) var lastSource = ProtocolV2.Source.device
+    public private(set) var ui: DeviceUI
     public private(set) var sent: UInt32 = 0
     public private(set) var maxPending = 0
     public private(set) var backpressureEvents = 0
     public private(set) var droppedLocal = 0
-    public private(set) var subscriberCount = 0
     public var pendingCount: Int { pending.count }
+    public var connected: Bool { subscriberCount > 0 }
+    public var sourceName: String { source.name }
 
     private let config: Config
     private let queue: DispatchQueue
+    private var nextSession: UInt32
+    private var source: AudioSource
+    private var encoder: FrameEncoder?
     private var timer: DispatchSourceTimer?
     private var pending: [Data] = []
-    private var startUptimeNs: UInt64 = 0
+    private var refreshPolicy = EPaperRefreshPolicy()
+    private var lastStopDate: Date?
+    private var showingInfo = false
+    private var infoGeneration = 0
+    private var buttonDownAt: DispatchTime?
+    private var longPressFired = false
+    private var longPressWork: DispatchWorkItem?
+    private var lastMarkerAt: DispatchTime?
 
     public init(config: Config = Config(), queue: DispatchQueue) {
         self.config = config
         self.queue = queue
+        nextSession = config.firstSession
+        source = config.makeSource()
+        ui = DeviceUI(screen: .idle(unsynced: 0), connected: false, clock: nil,
+                      battery: config.batteryPercent, led: .off)
     }
 
-    public var statusData: Data { DeviceStatus(streaming: streaming, sent: sent).encode() }
+    /// 換音訊來源（下一個 frame 起生效）。
+    public func setSource(_ s: AudioSource) {
+        source = s
+        onLog?("音訊來源：\(s.name)")
+    }
 
-    // MARK: - 輸入
+    // MARK: - 實體輸入（device-ux.md「按鍵對應」）
 
-    public func handleControl(_ data: Data) {
-        guard let op = data.first else { return }
-        switch AudioProtocol.Opcode(rawValue: op) {
-        case .start: onLog?("Control：開始"); startStreaming()
-        case .stop: onLog?("Control：停止"); stopStreaming(reason: "Control 0x02")
-        case .resend: onLog?("Control：補傳（E5 才實作，忽略）")
-        case nil: onLog?(String(format: "Control：未知 opcode 0x%02X", op))
+    /// PWR 鍵按下 / 放開。短按（放開時 < shortPressMaxMs）與長按（按住滿 longPressMs 當下觸發）由這裡判斷。
+    public func setPowerButton(pressed: Bool) {
+        if pressed {
+            guard buttonDownAt == nil else { return }
+            buttonDownAt = .now()
+            longPressFired = false
+            let work = DispatchWorkItem { [weak self] in
+                guard let self, self.buttonDownAt != nil else { return }
+                self.longPressFired = true
+                self.longPress()
+            }
+            longPressWork = work
+            queue.asyncAfter(deadline: .now() + .milliseconds(config.longPressMs), execute: work)
+        } else {
+            guard let down = buttonDownAt else { return }
+            buttonDownAt = nil
+            longPressWork?.cancel()
+            longPressWork = nil
+            let heldMs = (DispatchTime.now().uptimeNanoseconds - down.uptimeNanoseconds) / 1_000_000
+            if !longPressFired, heldMs < config.shortPressMaxMs { shortPress() }
         }
     }
+
+    /// 觸控螢幕任意處：待機 → 資訊頁；錄音中 → 標記。
+    public func touch() {
+        guard poweredOn else { return }
+        if recording != nil {
+            if let last = lastMarkerAt,
+               DispatchTime.now().uptimeNanoseconds - last.uptimeNanoseconds < UInt64(config.markerMinIntervalMs) * 1_000_000 {
+                return
+            }
+            addMarker(source: .device)
+        } else {
+            showingInfo = true
+            infoGeneration += 1
+            let gen = infoGeneration
+            render()
+            queue.asyncAfter(deadline: .now() + config.infoPageSeconds) { [weak self] in
+                guard let self, self.infoGeneration == gen, self.showingInfo else { return }
+                self.showingInfo = false
+                self.render()
+            }
+        }
+    }
+
+    /// 已判斷好的短按（不經按住計時）。mac-sim 的 --autostart 與測試用。
+    public func shortPress() {
+        if !poweredOn { powerOn(); return }
+        guard recording == nil else { return } // 錄音中短按無作用（防誤觸）
+        startRecording(source: .device)
+    }
+
+    /// 已判斷好的長按。
+    public func longPress() {
+        guard poweredOn else { return }
+        onFlash?(.ack)
+        if recording != nil { stopRecording(source: .device, reason: .user) }
+        else { powerOff() }
+    }
+
+    // MARK: - 傳輸層事件
 
     public func subscriberCountChanged(_ count: Int) {
         let before = subscriberCount
         subscriberCount = count
-        if count == 0 {
-            stopStreaming(reason: "沒有訂閱者")
-        } else if before == 0, config.autostartOnSubscribe, !streaming {
-            startStreaming()
-        }
+        if count == 0 { pending.removeAll() }
+        if before == 0, count > 0 { sendStatusSnapshot() }
+        if (before == 0) != (count == 0) { render() }
     }
 
     /// 傳輸層佇列有空位時呼叫，補送背壓佇列。
     public func transportReady() { flush() }
 
-    public func shutdown() { stopStreaming(reason: "關閉") }
-
-    // MARK: - 串流
-
-    private func startStreaming() {
+    public func shutdown() {
+        if recording != nil { stopRecording(source: .device, reason: .user) }
         stopTimer()
-        streaming = true
-        seq = 0
-        sent = 0
-        pending.removeAll()
-        startUptimeNs = DispatchTime.now().uptimeNanoseconds
-        if config.usesTimer {
-            let t = DispatchSource.makeTimerSource(flags: .strict, queue: queue)
-            t.schedule(deadline: .now(), repeating: .milliseconds(config.frameIntervalMs), leeway: .milliseconds(1))
-            t.setEventHandler { [weak self] in self?.emitFrame() }
-            timer = t
-            t.resume()
+    }
+
+    // MARK: - Control
+
+    public func handleControl(_ data: Data) {
+        guard poweredOn else { return }
+        switch Command.decode(data) {
+        case let .failure(err):
+            switch err {
+            case .tooShort:
+                sendMessage(.response(.init(rawOpcode: data.first ?? 0, reqID: 0, result: .badParam)))
+            case let .unknownOpcode(op, req):
+                onLog?(String(format: "Control：未知 opcode 0x%02X", op))
+                sendMessage(.response(.init(rawOpcode: op, reqID: req, result: .unknownOpcode)))
+            case let .badParam(op, req): respond(op, req, .badParam)
+            }
+        case let .success((req, cmd)):
+            handle(cmd, req)
         }
-        transport?.sendStatus(statusData)
     }
 
-    private func stopStreaming(reason: String) {
-        guard streaming else { return }
-        stopTimer()
-        streaming = false
-        onLog?("停止串流（\(reason)），共送出 \(sent)，佇列丟棄 \(pending.count)")
+    private func handle(_ cmd: Command, _ req: UInt8) {
+        let op = cmd.opcode
+        switch cmd {
+        case .getInfo:
+            respond(op, req, .ok, .info(DeviceInfo(capabilities: 0, firmware: config.firmware)))
+        case .startRecording:
+            guard recording == nil else { return respond(op, req, .invalidState) }
+            guard freeMinutes > 0 else { return respond(op, req, .noSpace) }
+            respond(op, req, .ok, .session(nextSession))
+            startRecording(source: .app)
+        case .stopRecording:
+            guard let r = recording else { return respond(op, req, .invalidState) }
+            respond(op, req, .ok, .session(r.session))
+            stopRecording(source: .app, reason: .user)
+        case .getStatus:
+            respond(op, req, .ok, .status(snapshot))
+        case let .setTime(unix, _):
+            timeOffset = TimeInterval(unix) - Date().timeIntervalSince1970
+            respond(op, req, .ok)
+            render()
+        case .addMarker:
+            guard recording != nil else { return respond(op, req, .invalidState) }
+            respond(op, req, .ok)
+            addMarker(source: .app)
+        case .resend, .listFiles, .readFile, .deleteFile, .getMarkers, .setFault:
+            // P3（檔案）、P4（補傳、故障注入）實作
+            respond(op, req, .unsupported)
+        }
+    }
+
+    // MARK: - 錄音
+
+    private func startRecording(source src: ProtocolV2.Source) {
+        let session = nextSession
+        nextSession &+= 1
+        let start = UInt32(clamping: Int(deviceNow?.timeIntervalSince1970 ?? 0))
+        recording = Recording(session: session, startUnix: start, frames: [], markers: [])
+        lastSource = src
+        showingInfo = false
+        encoder = config.makeEncoder()
         pending.removeAll()
-        transport?.sendStatus(statusData)
+        onLog?("開始錄音 session=\(session)（來源：\(src)，音訊：\(source.name)）")
+        sendMessage(.sessionStarted(session: session, startUnix: start, source: src))
+        sendStatusSnapshot()
+        render()
+        if config.usesTimer { startTimer() }
     }
 
-    private func stopTimer() {
-        timer?.cancel()
-        timer = nil
+    private func stopRecording(source src: ProtocolV2.Source, reason: ProtocolV2.StopReason) {
+        guard recording != nil else { return }
+        stopTimer()
+        // 最後一包（flags bit2）：把停止當下這 20 ms 編進去。
+        encodeAndSend(final: true)
+        guard let r = recording else { return }
+        recording = nil
+        storedRecordings.append(r)
+        lastSource = src
+        lastStopDate = deviceNow ?? Date()
+        onLog?("停止錄音 session=\(r.session)，\(r.frames.count) frames，標記 \(r.markers.count)（來源：\(src)）")
+        sendMessage(.sessionStopped(session: r.session, frames: UInt32(r.frames.count), reason: reason, source: src))
+        sendStatusSnapshot()
+        render()
     }
 
-    /// 產生一個 frame 並嘗試送出（計時器每 20ms 呼叫；測試可直接呼叫）。
-    public func emitFrame() {
-        guard streaming else { return }
-        let elapsedMs = UInt32(truncatingIfNeeded: (DispatchTime.now().uptimeNanoseconds - startUptimeNs) / 1_000_000)
-        let packet = AudioPacket(
-            seq: seq,
-            timestamp: elapsedMs,
-            flags: seq == 0 ? AudioProtocol.Flags.segmentStart : 0,
-            payload: Self.fakePayload(seq: seq, size: config.payloadSize)
-        )
-        seq &+= 1
+    private func addMarker(source src: ProtocolV2.Source) {
+        guard var r = recording else { return }
+        let frame = UInt32(r.frames.count)
+        r.markers.append(frame)
+        recording = r
+        lastMarkerAt = .now()
+        onFlash?(.marker)
+        sendMessage(.marker(session: r.session, frame: frame, index: UInt16(r.markers.count), source: src))
+        render()
+    }
+
+    /// 每 20 ms：取一個 frame 的 PCM → 編碼 → 存檔 → 有人訂閱就送出。測試可直接呼叫。
+    public func tick() {
+        guard recording != nil else { return }
+        encodeAndSend(final: false)
+        // 每分鐘：更新畫面（時長以分鐘顯示）並送一次狀態快照。
+        if let r = recording, r.frames.count > 0, r.frames.count % (60_000 / ProtocolV2.frameMs) == 0 {
+            sendStatusSnapshot()
+            render()
+        }
+    }
+
+    private func encodeAndSend(final: Bool) {
+        guard var r = recording, let encoder else { return }
+        let frames = encoder.encode(source.nextFrame())
+        guard !frames.isEmpty || final else { return }
+        let seq = UInt32(r.frames.count)
+        r.frames += frames
+        recording = r
+        guard connected else { return }
+        var flags: UInt8 = 0
+        if seq == 0 { flags |= ProtocolV2.StreamFlags.sessionStart }
+        if final { flags |= ProtocolV2.StreamFlags.sessionEnd }
+        enqueue(StreamPacket(session: r.session, seq: seq, flags: flags, frames: frames).encode())
+    }
+
+    // MARK: - 開關機
+
+    private func powerOff() {
+        stopTimer()
+        showingInfo = false
+        poweredOn = false
+        onLog?("關機")
+        render(forceFull: true)
+        transport?.devicePowerChanged(on: false)
+    }
+
+    private func powerOn() {
+        poweredOn = true
+        onLog?("開機")
+        render(forceFull: true)
+        transport?.devicePowerChanged(on: true)
+    }
+
+    // MARK: - 串流與背壓
+
+    private func enqueue(_ packet: Data) {
         if pending.count >= config.pendingLimit {
             pending.removeFirst()
             droppedLocal += 1
         }
-        pending.append(packet.encode())
+        pending.append(packet)
         maxPending = max(maxPending, pending.count)
         flush()
     }
@@ -143,8 +347,88 @@ public final class VirtualDevice {
         }
     }
 
-    /// 假 payload：內容由 seq 決定，方便檢查資料是否錯位。
-    public static func fakePayload(seq: UInt32, size: Int) -> Data {
-        Data((0 ..< size).map { UInt8(truncatingIfNeeded: Int(seq) &+ $0) })
+    private func startTimer() {
+        stopTimer()
+        let t = DispatchSource.makeTimerSource(flags: .strict, queue: queue)
+        t.schedule(deadline: .now() + .milliseconds(ProtocolV2.frameMs),
+                   repeating: .milliseconds(ProtocolV2.frameMs), leeway: .milliseconds(1))
+        t.setEventHandler { [weak self] in self?.tick() }
+        timer = t
+        t.resume()
     }
+
+    private func stopTimer() {
+        timer?.cancel()
+        timer = nil
+    }
+
+    // MARK: - Status
+
+    public var snapshot: StatusSnapshot {
+        StatusSnapshot(
+            state: recording == nil ? .idle : .recording,
+            session: recording?.session ?? 0,
+            frames: UInt32(recording?.frames.count ?? 0),
+            markers: UInt16(recording?.markers.count ?? 0),
+            batteryPercent: UInt8(config.batteryPercent),
+            timeValid: timeOffset != nil,
+            freeMinutes: UInt16(clamping: freeMinutes),
+            unsyncedFiles: UInt16(storedRecordings.count),
+            source: lastSource)
+    }
+
+    /// Status 的 Read 值。
+    public var statusData: Data { DeviceMessage.status(snapshot).encode() }
+
+    private var freeMinutes: Int {
+        let usedFrames = storedRecordings.reduce(0) { $0 + $1.frames.count } + (recording?.frames.count ?? 0)
+        return max(0, config.storageMinutes - usedFrames * ProtocolV2.frameMs / 60_000)
+    }
+
+    private var deviceNow: Date? { timeOffset.map { Date().addingTimeInterval($0) } }
+
+    private func sendStatusSnapshot() { sendMessage(.status(snapshot)) }
+
+    private func respond(_ op: ProtocolV2.Opcode, _ req: UInt8, _ result: ProtocolV2.Result,
+                         _ body: DeviceMessage.Body = .none) {
+        sendMessage(.response(.init(opcode: op, reqID: req, result: result, body: result == .ok ? body : .none)))
+    }
+
+    private func sendMessage(_ m: DeviceMessage) {
+        guard connected else { return }
+        transport?.sendStatus(m.encode())
+    }
+
+    // MARK: - 畫面
+
+    private func render(forceFull: Bool = false) {
+        let screen: DeviceUI.Screen
+        let led: DeviceUI.LED
+        if !poweredOn {
+            screen = .off(unsynced: storedRecordings.count, lastRecording: lastStopDate, battery: config.batteryPercent)
+            led = .off
+        } else if let r = recording {
+            screen = .recording(minutes: r.frames.count * ProtocolV2.frameMs / 60_000, markers: r.markers.count,
+                                offline: !connected)
+            led = connected ? .on : .slowBlink
+        } else if showingInfo {
+            screen = .info(battery: config.batteryPercent, freeMinutes: freeMinutes, firmware: config.firmware,
+                           name: config.name)
+            led = .off
+        } else {
+            screen = .idle(unsynced: storedRecordings.count)
+            led = .off
+        }
+        let new = DeviceUI(screen: screen, connected: connected, clock: deviceNow, battery: config.batteryPercent, led: led)
+        // 時間只顯示到分鐘：只有分鐘變了才算畫面變化。
+        let sameMinute = Self.minute(new.clock) == Self.minute(ui.clock)
+        var compare = new
+        if sameMinute { compare.clock = ui.clock }
+        guard compare != ui || forceFull else { return }
+        ui = new
+        let refresh = refreshPolicy.next(forceFull: forceFull || !poweredOn)
+        onUIChange?(ui, refresh)
+    }
+
+    private static func minute(_ d: Date?) -> Int? { d.map { Int($0.timeIntervalSince1970 / 60) } }
 }

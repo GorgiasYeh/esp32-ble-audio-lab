@@ -1,9 +1,11 @@
 // mac-sim：在 Mac 上模擬 ESP32 BLE 音訊裝置。
-// 用法：swift run MacSim [--autostart]
+// 用法：./run.sh [--autostart] [--wav 檔案路徑]
 import Foundation
 
-let autostart = CommandLine.arguments.contains("--autostart")
-let simulator = Simulator(autostart: autostart)
+let args = CommandLine.arguments
+let autostart = args.contains("--autostart")
+let wav = args.firstIndex(of: "--wav").flatMap { $0 + 1 < args.count ? URL(fileURLWithPath: args[$0 + 1]) : nil }
+let simulator = Simulator(autostart: autostart, wav: wav)
 
 signal(SIGINT, SIG_IGN)
 let sigint = DispatchSource.makeSignalSource(signal: SIGINT, queue: .main)

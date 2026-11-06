@@ -19,7 +19,7 @@ App 存檔：Ogg Opus、CAF、原始 `.baf`、m4a。
 - **D 麥克風**：**只在 mac-sim**（macOS 不需 AVAudioSession），選用，P5 用 iPhone 實機連 mac-sim 演練。iOS App 內的虛擬裝置**不**收麥克風。
 - A 假 bytes 隨 v0.1 一起移除。
 
-**Opus**：用 AudioToolbox（`AVAudioConverter` + `kAudioFormatOpus`）。2026-11-06 macOS 實測 16 kHz、20 ms、24 kbps：每 frame 30–94 bytes、平均 62，解碼正常。iOS 於 P2 確認；不行才引入 libopus。
+**Opus**：用 AudioToolbox（`AVAudioConverter` + `kAudioFormatOpus`）。2026-11-06 macOS 實測 16 kHz、20 ms、24 kbps：每 frame 30–94 bytes、平均 62，解碼正常。2026-11-06 P2 於 iOS 模擬器確認可編碼與解碼；不需 libopus。
 
 **App 存檔**
 - 正本：裝置傳回的**原始 `.baf`**（與裝置 byte 一致，可用 CRC32 對帳；即時串流收到的也存成同格式）。

@@ -15,13 +15,29 @@ final class Simulator: NSObject, CBPeripheralManagerDelegate, VirtualDeviceTrans
     private var subscribers: [UUID: CBCentral] = [:]
     private var statsTimer: DispatchSourceTimer?
 
-    init(autostart: Bool) {
+    private let autostart: Bool
+
+    /// - Parameters:
+    ///   - autostart: 有人訂閱 Audio 就開始錄音（等同按一下 PWR；用 LightBlue 等工具測時方便）。
+    ///   - wav: 音訊來源改用固定音檔（預設合成訊號，ADR 0005）。
+    init(autostart: Bool, wav: URL?) {
+        self.autostart = autostart
         var cfg = VirtualDevice.Config()
-        cfg.autostartOnSubscribe = autostart
+        cfg.name = AudioProtocol.localName
+        cfg.firmware = "mac-sim-0.2"
+        if let wav {
+            do {
+                let src = try FileSource(url: wav)
+                cfg.makeSource = { src }
+            } catch {
+                log("⚠️ 讀不到音檔 \(wav.path)：\(error)，改用合成訊號")
+            }
+        }
         device = VirtualDevice(config: cfg, queue: queue)
         super.init()
         device.transport = self
         device.onLog = { log($0) }
+        log("音訊來源：\(device.sourceName)")
         manager = CBPeripheralManager(delegate: self, queue: queue)
         startStatsPrinter()
     }
@@ -53,9 +69,12 @@ final class Simulator: NSObject, CBPeripheralManagerDelegate, VirtualDeviceTrans
             value: nil, permissions: [.writeable])
         statusChar = CBMutableCharacteristic(
             type: AudioProtocol.statusUUID, properties: [.read, .notify], value: nil, permissions: [.readable])
+        // v0.2：檔案傳輸（P3 才會送資料）
+        let fileChar = CBMutableCharacteristic(
+            type: AudioProtocol.fileUUID, properties: [.notify], value: nil, permissions: [])
 
         let service = CBMutableService(type: AudioProtocol.serviceUUID, primary: true)
-        service.characteristics = [audioChar, controlChar, statusChar]
+        service.characteristics = [audioChar, controlChar, statusChar, fileChar]
         peripheral.removeAllServices()
         peripheral.add(service)
     }
@@ -81,10 +100,11 @@ final class Simulator: NSObject, CBPeripheralManagerDelegate, VirtualDeviceTrans
         subscribers[central.identifier] = central
         let maxLen = central.maximumUpdateValueLength
         log("central \(central.identifier.uuidString.prefix(8)) 訂閱 Audio，maximumUpdateValueLength=\(maxLen)（MTU≈\(maxLen + 3)）")
-        if maxLen + 3 < AudioProtocol.requiredMTU {
-            log("⚠️ MTU 太小，\(AudioProtocol.requiredMTU - 3) bytes 的封包會被截斷")
+        if maxLen + 3 < AudioProtocol.minimumMTU {
+            log("⚠️ MTU 小於協定 v0.2 要求的 \(AudioProtocol.minimumMTU)，較長的訊息會被截斷")
         }
         device.subscriberCountChanged(subscribers.count)
+        if autostart, device.recording == nil { device.shortPress() }
     }
 
     func peripheralManager(_ peripheral: CBPeripheralManager, central: CBCentral,
@@ -136,11 +156,12 @@ final class Simulator: NSObject, CBPeripheralManagerDelegate, VirtualDeviceTrans
         t.setEventHandler { [weak self] in
             guard let self else { return }
             let d = self.device
-            guard d.streaming else { lastSent = 0; return }
+            guard let r = d.recording else { lastSent = d.sent; return }
             let rate = d.sent &- lastSent
             lastSent = d.sent
-            log("seq=\(d.seq) sent=\(d.sent) (+\(rate)/s) pending=\(d.pendingCount) maxPending=\(d.maxPending) " +
-                "queueFull=\(d.backpressureEvents) dropped=\(d.droppedLocal) subs=\(self.subscribers.count)")
+            log("session=\(r.session) frames=\(r.frames.count) markers=\(r.markers.count) sent=\(d.sent) (+\(rate)/s) " +
+                "pending=\(d.pendingCount) maxPending=\(d.maxPending) queueFull=\(d.backpressureEvents) " +
+                "dropped=\(d.droppedLocal) subs=\(self.subscribers.count)")
         }
         t.resume()
         statsTimer = t

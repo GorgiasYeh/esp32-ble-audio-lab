@@ -265,13 +265,20 @@ public enum DeviceMessage: Equatable {
     }
 
     public struct Response: Equatable {
-        public var opcode: ProtocolV2.Opcode
+        /// 原樣帶回請求的 opcode（unknown_opcode 時不在 `Opcode` 列舉內）。
+        public var rawOpcode: UInt8
         public var reqID: UInt8
         public var result: ProtocolV2.Result
         public var body: Body
 
+        public var opcode: ProtocolV2.Opcode? { ProtocolV2.Opcode(rawValue: rawOpcode) }
+
         public init(opcode: ProtocolV2.Opcode, reqID: UInt8, result: ProtocolV2.Result, body: Body = .none) {
-            self.opcode = opcode; self.reqID = reqID; self.result = result; self.body = body
+            self.init(rawOpcode: opcode.rawValue, reqID: reqID, result: result, body: body)
+        }
+
+        public init(rawOpcode: UInt8, reqID: UInt8, result: ProtocolV2.Result, body: Body = .none) {
+            self.rawOpcode = rawOpcode; self.reqID = reqID; self.result = result; self.body = body
         }
     }
 
@@ -292,7 +299,7 @@ public enum DeviceMessage: Equatable {
         case let .status(s):
             w.u8(Kind.status.rawValue); s.write(&w)
         case let .response(r):
-            w.u8(Kind.response.rawValue); w.u8(r.opcode.rawValue); w.u8(r.reqID); w.u8(r.result.rawValue)
+            w.u8(Kind.response.rawValue); w.u8(r.rawOpcode); w.u8(r.reqID); w.u8(r.result.rawValue)
             switch r.body {
             case .none: break
             case let .info(i):
@@ -329,10 +336,10 @@ public enum DeviceMessage: Equatable {
         case .status:
             return StatusSnapshot.read(&r).map { .status($0) }
         case .response:
-            guard let op = r.u8().flatMap(ProtocolV2.Opcode.init), let req = r.u8(),
+            guard let raw = r.u8(), let req = r.u8(),
                   let res = r.u8().flatMap(ProtocolV2.Result.init) else { return nil }
-            guard res == .ok else { return .response(.init(opcode: op, reqID: req, result: res)) }
-            guard let body = decodeBody(op, &r) else { return nil }
+            guard res == .ok else { return .response(.init(rawOpcode: raw, reqID: req, result: res)) }
+            guard let op = ProtocolV2.Opcode(rawValue: raw), let body = decodeBody(op, &r) else { return nil }
             return .response(.init(opcode: op, reqID: req, result: res, body: body))
         case .sessionStarted:
             guard let s = r.u32(), let t = r.u32(), let src = r.u8().flatMap(ProtocolV2.Source.init) else { return nil }
