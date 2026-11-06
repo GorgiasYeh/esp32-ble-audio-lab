@@ -1,0 +1,29 @@
+# 錄音檔只留本機，不進版控
+recordings/*
+!recordings/.gitkeep
+
+# 官方範例用 scripts/fetch-reference.sh 抓取，不 commit
+reference/*
+!reference/.gitkeep
+
+# ESP-IDF 編譯產物
+build/
+**/build/
+sdkconfig.old
+managed_components/
+dependencies.lock
+
+# 金鑰與環境變數
+.env
+*.env
+
+# Xcode / Swift
+DerivedData/
+*.xcuserstate
+xcuserdata/
+.build/
+.swiftpm/
+
+# macOS
+.DS_Store
+_to_delete/

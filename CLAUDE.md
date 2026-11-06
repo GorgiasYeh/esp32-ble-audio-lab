@@ -1,0 +1,30 @@
+# CLAUDE.md
+
+## 專案性質
+個人技術學習專案。目標是驗證「ESP32-S3 收音 → Opus → BLE → iPhone」這條路可不可行。
+**不得**加入任何公司專案名稱、公司程式碼、API 網址、規格文件或會議錄音。
+
+## 硬體
+- 板子：Waveshare **ESP32-S3-Touch-ePaper-1.54**（觸控版只有一個版本）
+- SoC：ESP32-S3-PICO-1-N8R8（8MB Flash / 8MB PSRAM），Xtensa LX7 雙核 240MHz
+- 音訊 codec：**ES8311**（I2S），板載麥克風與喇叭接頭
+- 觸控：**FT6336**（I2C）
+- 螢幕：1.54 吋黑白電子紙 200×200，全刷約 2s、局刷約 0.3s
+- 其他：PCF85063 RTC、SHTC3 溫濕度、TF 卡槽（FAT32）、MX1.25 鋰電池接頭
+- 燒錄：Type-C；按住 BOOT 再上電進下載模式
+- 詳細腳位見 `docs/hardware/board.md`（待從官方範例確認）
+
+## 開發框架
+- 韌體：**ESP-IDF**（版本待定，記錄於 docs/decisions）
+- BLE：NimBLE
+- iOS / Mac：Swift + CoreBluetooth
+
+## 規則
+- `reference/` 是官方範例，**只讀參考，不要修改**；要用的程式碼複製到 `firmware/` 再改。
+- 官方範例要用**觸控版**的設定（repo 1.2.0 版起支援）。
+- 腳位、暫存器設定一律以官方範例或電路圖為準，不要憑記憶猜。不確定時先查 `reference/`。
+- 每個技術決策寫一份 `docs/decisions/NNNN-標題.md`。
+- 錄音檔只放 `recordings/`，不進版控。
+
+## 目前進度
+見 `docs/plan.md`。目前在：**E0 工具鏈準備**（板子尚未到貨）。
