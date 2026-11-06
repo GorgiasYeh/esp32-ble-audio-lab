@@ -116,7 +116,7 @@ final class DeviceFileTests: XCTestCase {
             control(d, .getMarkers(session: 9, startIndex: 0), req: 8)
         }
         XCTAssertEqual(t.responses.map(\.result),
-                       [.notFound, .invalidState, .badParam, .ok, .busy, .invalidState, .notFound, .notFound])
+                       [.notFound, .invalidState, .badParam, .ok, .ok, .invalidState, .notFound, .notFound], "第二個 readFile 取代第一個")
     }
 
     func testDeleteAndMarkers() {

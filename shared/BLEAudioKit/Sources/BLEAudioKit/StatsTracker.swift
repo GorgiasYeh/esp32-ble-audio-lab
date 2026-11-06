@@ -10,6 +10,8 @@ public struct StatsTracker {
     public private(set) var lost: UInt64 = 0          // 目前仍缺的 frame 數（亂序補到會扣回）
     public private(set) var duplicates: UInt64 = 0
     public private(set) var outOfOrder: UInt64 = 0    // 晚到但補上缺口的 frame
+    public private(set) var recovered: UInt64 = 0     // 由補傳（flags bit0）補上的 frame
+    public private(set) var resentPackets: UInt64 = 0
     public private(set) var gapEvents: UInt64 = 0     // 發生缺口的次數
     public private(set) var maxGap: UInt32 = 0        // 單次最大缺口（frame 數）
     public private(set) var segments: UInt64 = 0      // 看過的 session 數
@@ -22,6 +24,17 @@ public struct StatsTracker {
     public init() {}
 
     public mutating func reset() { self = StatsTracker() }
+
+    /// 補傳封包（flags bit0）：補上缺口就扣回 lost；不影響即時串流的期望 seq。
+    public mutating func recordResent(_ p: StreamPacket, byteCount: Int) {
+        resentPackets += 1
+        bytes += UInt64(byteCount)
+        guard p.session == session else { return }
+        for s in p.seq ..< p.nextSeq where missing.remove(s) != nil {
+            lost -= 1
+            recovered += 1
+        }
+    }
 
     public mutating func record(_ p: StreamPacket, byteCount: Int) {
         received += 1

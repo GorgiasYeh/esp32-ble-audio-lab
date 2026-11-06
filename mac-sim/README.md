@@ -13,7 +13,7 @@ Ctrl-C 結束。第一次執行 macOS 會詢問藍牙權限，請允許。
 `run.sh` 會把執行檔包成 `.build/MacSim.app` 再用 `open` 啟動。原因：macOS TCC 把藍牙權限算在「負責的父程式」（Terminal、IDE）上，直接跑 `swift run` 可能因父程式沒有 `NSBluetoothAlwaysUsageDescription` 被系統終止（crash report 會寫 `namespace: TCC`）。
 
 ## 行為（協定 v0.2）
-- 廣播名稱 `BLEAudioSim`，service `1C4854DF-…`；GATT 有 Audio、Control、Status、File（P3 起送檔案分塊）。
+- 廣播名稱 `BLEAudioSim`，service `1C4854DF-…`；GATT 有 Audio、Control、Status、File（P3 起送檔案分塊）。P4 的補傳（resend）與故障注入的掉包、降速都可用；「隨機斷線」在 mac-sim 無效（CoreBluetooth 周邊端無法主動中斷 central，ADR 0006）。
 - 裝置行為都在共用套件的 `VirtualDevice`：Control `startRecording` / `stopRecording` / `addMarker` / `setTime` / `getInfo` / `getStatus`，每個指令在 Status 回一則回應；開始 / 停止 / 標記時發出事件。
 - 錄音時每 20 ms 從音訊來源（預設合成訊號，`--wav` 改用音檔）取 PCM，用 AudioToolbox 編成 24 kbps Opus，存在記憶體並即時推送（每包一個 frame，約 71 bytes）。
 - iPhone 斷線時**照常錄音**（狀態以裝置為準）；重連後從目前的 frame 繼續送。

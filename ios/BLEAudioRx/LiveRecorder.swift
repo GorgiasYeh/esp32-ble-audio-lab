@@ -21,6 +21,8 @@ struct RecordingMeta: Codable, Identifiable, Equatable {
     var crc32: UInt32
     /// 由 P3 讀檔取得的完整檔（裝置上的正本，已驗 CRC）；即時串流存的為 nil。
     var syncedFromDevice: Bool?
+    /// 即時串流階段由補傳（F4）補回的 frame 數。
+    var recoveredFrames: UInt32?
 
     var startDate: Date { startUnix > 0 ? Date(timeIntervalSince1970: TimeInterval(startUnix)) : receivedAt }
     var duration: TimeInterval { Double(frames) * Double(ProtocolV2.frameMs) / 1000 }
@@ -28,11 +30,12 @@ struct RecordingMeta: Codable, Identifiable, Equatable {
     var metaURL: URL { bafURL.deletingPathExtension().appendingPathExtension("json") }
 }
 
-/// 把即時串流存成 `.baf`（ADR 0005：Opus 原始資料當正本）。以 seq 對齊，缺的 frame 寫 len = 0。
-/// 只在 RxController 的 queue 上使用。
+/// 把即時串流與補傳（F4）存成 `.baf`（ADR 0005：Opus 原始資料當正本）。
+/// frame 依 seq 放在記憶體（`FrameAssembler`），補傳晚到的也放得回原位；缺的寫 len = 0。
+/// 錄音中每 10 秒、結束時整檔重寫（1 小時約 11 MB，ADR 0006）。只在 RxController 的 queue 上使用。
 final class LiveRecorder {
     private(set) var meta: RecordingMeta?
-    private var writer: BAFWriter?
+    private(set) var assembler: FrameAssembler?
     private var startTimes: [UInt32: UInt32] = [:]
     var deviceName = ""
     /// 一段結束（完整或中斷）時呼叫。
@@ -46,17 +49,28 @@ final class LiveRecorder {
         if meta == nil { begin(session: session, joinedLate: false) }
     }
 
-    /// 回傳寫入結果（給統計 / log 用）。
+    /// 即時串流封包。回傳是否在前面留下新缺口。
     @discardableResult
-    func handle(_ p: StreamPacket) -> [BAFWriter.AppendResult] {
+    func handle(_ p: StreamPacket) -> Bool {
         if meta?.session != p.session {
             finish(complete: false)
             begin(session: p.session, joinedLate: p.seq > 0)
         }
-        guard let writer else { return [] }
-        let results = p.frames.enumerated().map { writer.append(seq: p.seq + UInt32($0.offset), frame: $0.element) }
+        guard let a = assembler else { return false }
+        let missingBefore = a.missingCount
+        for (i, f) in p.frames.enumerated() { a.insert(seq: p.seq + UInt32(i), frame: f) }
         sync()
-        return results
+        return a.missingCount > missingBefore
+    }
+
+    /// 補傳封包（flags bit0）：只放進目前這一段；回傳補上的 frame 數。
+    @discardableResult
+    func handleResent(_ p: StreamPacket) -> Int {
+        guard let a = assembler, a.session == p.session else { return 0 }
+        let before = a.recoveredCount
+        for (i, f) in p.frames.enumerated() { a.insert(seq: p.seq + UInt32(i), frame: f) }
+        sync()
+        return a.recoveredCount - before
     }
 
     func marker(session: UInt32, frame: UInt32) {
@@ -66,8 +80,8 @@ final class LiveRecorder {
     }
 
     func sessionStopped(session: UInt32, frames: UInt32) {
-        guard meta?.session == session, let writer else { return }
-        writer.padMissing(upTo: frames)
+        guard meta?.session == session, let a = assembler else { return }
+        a.extend(to: Int(frames))
         finish(complete: true)
     }
 
@@ -85,46 +99,54 @@ final class LiveRecorder {
         f.dateFormat = "yyyyMMdd-HHmmss"
         let name = "S\(session)-\(f.string(from: now)).baf"
         let start = startTimes[session] ?? 0
-        let header = RecordingFileHeader(session: session, startUnix: start)
-        do {
-            writer = try BAFWriter(url: RecordingStore.directory.appendingPathComponent(name), header: header)
-        } catch {
-            writer = nil
-            return
-        }
+        assembler = FrameAssembler(session: session)
         meta = RecordingMeta(fileName: name, session: session, deviceName: deviceName, startUnix: start,
                              receivedAt: now, frames: 0, lostFrames: 0, markers: [], complete: false,
                              joinedLate: joinedLate, size: 0, crc32: 0)
+        writeFile()
         save()
     }
 
     private func finish(complete: Bool) {
-        guard meta != nil, let writer else { return }
-        writer.close()
+        guard meta != nil else { return }
         sync()
         meta?.complete = complete
+        writeFile()
         save()
         if let m = meta { onFinish?(m) }
         meta = nil
-        self.writer = nil
+        assembler = nil
     }
 
     private func sync() {
-        guard let writer else { return }
-        meta?.frames = writer.frameCount
-        meta?.lostFrames = writer.lostFrames
-        meta?.size = writer.byteCount
-        meta?.crc32 = writer.crc32
+        guard let a = assembler else { return }
+        meta?.frames = UInt32(a.count)
+        meta?.lostFrames = UInt32(a.missingCount)
+        meta?.recoveredFrames = UInt32(a.recoveredCount)
+    }
+
+    private func writeFile() {
+        guard let a = assembler, let m = meta else { return }
+        let data = a.encodeBAF(startUnix: m.startUnix)
+        do {
+            try FileManager.default.createDirectory(at: RecordingStore.directory, withIntermediateDirectories: true)
+            try data.write(to: m.bafURL, options: .atomic)
+            meta?.size = data.count
+            meta?.crc32 = CRC32.checksum(data)
+        } catch {}
     }
 
     private var lastSave = Date.distantPast
 
-    /// 中繼資料：開始、標記、結束時寫；錄音中每 10 秒更新一次（App 被終止也留得下大致長度）。
+    /// 中繼資料：開始、標記、結束時寫；錄音中每 10 秒連同 `.baf` 更新一次（App 被終止也留得下大部分）。
     private func save(force: Bool = true) {
-        guard let meta else { return }
-        if !force, Date().timeIntervalSince(lastSave) < 10 { return }
+        guard meta != nil else { return }
+        if !force {
+            guard Date().timeIntervalSince(lastSave) >= 10 else { return }
+            writeFile()
+        }
         lastSave = Date()
-        if let data = try? JSONEncoder().encode(meta) { try? data.write(to: meta.metaURL, options: .atomic) }
+        if let m = meta, let data = try? JSONEncoder().encode(m) { try? data.write(to: m.metaURL, options: .atomic) }
     }
 
     func periodicSave() { save(force: false) }

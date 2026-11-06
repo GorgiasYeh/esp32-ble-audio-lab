@@ -48,13 +48,15 @@ UUID 以 `uuidgen` 產生（2026-11-06）。
 | 0x21 | readFile | `session u32, offset u32, length u32` | `length u32`（實際會送的 bytes，可能比要求少） | `not_found`、`invalid_state`（還在錄）、`bad_param`（offset > size） |
 | 0x22 | deleteFile | `session u32` | — | `not_found`、`invalid_state`（還在錄） |
 | 0x23 | getMarkers | `session u32, start_index u16` | `total u16, start_index u16, n u8, n × frame u32` | `not_found` |
-| 0x30 | setFault | `drop_permille u16（≤ 1000）, disconnect_after_ms u32（0 = 不斷）, throttle_percent u8（≤ 100）` | — | 韌體一律回 `unsupported` |
+| 0x30 | setFault | `drop_permille u16（≤ 1000）, disconnect_after_ms u32（0 = 不斷）, throttle_percent u8（≤ 100）` | — | 韌體一律回 `unsupported`（語意見「故障注入」） |
 
 說明：
 - `startRecording` / `stopRecording` 與實體按鍵等效；成功時除了回應，裝置也會發出 `sessionStarted` / `sessionStopped` 事件（source = app）。
 - `capabilities` bit0 = 支援 `setFault`（只有虛擬裝置）。
 - 分頁：`n` 取能放進一個 notify 的最大值（MTU 185 時 FileEntry 7 筆、標記 43 筆）；App 以 `start_index + n < total` 判斷要不要再要下一頁。
 - `readFile` 的 `length = 0` 表示「讀到檔尾」。
+- **取代**（ADR 0006）：新的 `readFile` 取代進行中的傳檔；新的 `resend` 取代進行中的補傳。兩者可以同時進行（補傳給錄音中的段、讀檔給已結束的段）。
+- `resend` 可補錄音中或已結束的段；`to_seq` 必須小於目前的 frame 數。
 
 ### FileEntry（23 bytes）
 | offset | 欄位 | 型別 | 說明 |
@@ -123,7 +125,7 @@ UUID 以 `uuidgen` 產生（2026-11-06）。
 | 0x05 | no_space | |
 | 0x06 | storage_error | |
 | 0x07 | unsupported | 此裝置不支援（例如韌體收到 setFault） |
-| 0x08 | busy | 上一個 readFile / resend 還在送 |
+| 0x08 | busy | 裝置暫時無法處理（保留；v0.2 的 readFile / resend 改為取代，不回 busy） |
 
 ## Audio 封包（裝置 → App）
 | offset | 欄位 | 型別 | 說明 |
@@ -138,6 +140,12 @@ UUID 以 `uuidgen` 產生（2026-11-06）。
 - 即時串流每 20 ms 一個 frame；裝置可視 MTU 把多個 frame 合成一包（v0.2 先一包一個 frame，E4 再量測合併的效益）。
 - 24 kbps 時一個 frame 約 60 bytes，一包約 71 bytes、每秒 50 包 ≈ 3.6 KB/s。
 - 補傳與即時串流共用這個 characteristic；裝置優先送即時 frame，補傳插在空檔。
+- 補傳封包的 flags 只有 bit0，一包塞滿 MTU 能放的 frame（MTU 247、60 bytes 的 frame 時，一包 3 個）。
+- App 端實作（`FrameAssembler` + `ResendClient`，P4）的規則：
+  - frame 依 seq 放回原位；重複的丟掉。
+  - 發現缺口就送 `resend`，一次只要一個範圍。相近的缺口（中間只隔 8 個以內已收到的 frame）合併成一個範圍，每個範圍最多 200 個 frame。
+  - 收到範圍的最後一個 frame，或 1.5 s 沒有任何補傳 frame，就算這輪結束，再檢查還缺什麼。
+  - 只補目前這一段；結束後以 `readFile` 取回的檔案為正本。回 `not_found` 的段不再補。
 
 ## File 分塊（裝置 → App）
 `[session u32][offset u32][data]`，data 長度 = notify 長度 − 8（最多 MTU − 11）。
@@ -145,7 +153,8 @@ UUID 以 `uuidgen` 產生（2026-11-06）。
 - **續傳**：斷線後 App 以已收到的 bytes 作為新的 offset 再送 `readFile`。
 - **確認**：收完整個檔案後 App 算 CRC32，與 FileEntry 的 `crc32` 相同才送 `deleteFile`。不同就整檔重讀。
 - App 端實作（`FileSyncClient`，P3）的規則，韌體要配合：
-  - 分塊必須連續（`offset` = 已收到的 bytes），不連續的直接丟掉；3 s 沒有進度就從已收到的 offset 重送 `readFile`。
+  - 分塊必須連續（`offset` = 已收到的 bytes），不連續的直接丟掉，並**立刻**從已收到的 offset 重送 `readFile`（取代舊的傳輸）；送出重讀後、收到回應前，不重複要求。
+  - 裝置傳完時送出狀態快照（flags bit2 = 0）；若 App 還沒收滿，代表最後幾塊遺失，立刻重讀。3 s 沒有進度也會重讀。
   - 收到一半的資料存在 App 的暫存檔（以 session + start_unix + crc32 命名），App 重開後也能續傳；同一段的內容變了就不會接錯。
   - CRC 不符：整檔重讀一次；再不符就略過，**留在裝置上**不刪。
   - 刪除前先 `getMarkers`，並等 App 存好檔；App 存檔失敗也不刪。
@@ -182,10 +191,17 @@ UUID 以 `uuidgen` 產生（2026-11-06）。
 
 **傳檔**：`listFiles` → 每個 `recording = 0` 的檔案 `readFile` → 驗 CRC → `getMarkers` → App 存檔 → `deleteFile`。App 在連上後 Status 顯示 `unsynced > 0`、或收到 `sessionStopped` 時自動開始；錄音中也可以同步。
 
+## 故障注入（只有虛擬裝置，ADR 0006）
+`getInfo` 的 `capabilities` bit0 = 1 時才支援 `setFault`；韌體一律回 `unsupported`。設定存在裝置上，重連後仍然有效。
+- `drop_permille`：Audio 與 File 的 notify，每千個丟幾個。裝置以為已送出，seq 照常往前。Status 不丟，指令與回應保持可靠。
+- `disconnect_after_ms`：每次連上後，經過設定值的 0.5–1.5 倍時間就主動斷線，之後由傳輸層自動重連。mac-sim 無法主動中斷 central，這一項無效。
+- `throttle_percent`：每次送出有 N% 的機率遇到「傳送佇列滿」，走背壓流程，不跳號。
+- 送出順序：即時音訊 > 補傳 > 檔案分塊。
+
 ## 錯誤處理
 - 格式錯誤也要回應：opcode 未知回 `unknown_opcode`；參數不足 / 超出範圍回 `bad_param`。少於 2 bytes（拿不到 req_id）時回 `bad_param`，opcode 用收到的第一個 byte（沒有則 0x00）、`req_id = 0`。
 - App 送出指令後 3 s 沒收到回應視為逾時，可重送（重送用新的 req_id）。
-- 裝置不保證同時處理多個 `readFile` / `resend`：上一個還沒送完時回 `busy`。
+- `readFile` / `resend` 各自一次只處理一個，新的取代舊的（見 Control 說明）。
 
 ## 位元組範例
 與 `ProtocolV2Tests` 相同；韌體實作後應產出完全相同的 bytes。

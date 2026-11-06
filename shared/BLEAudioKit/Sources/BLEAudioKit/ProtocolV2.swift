@@ -49,6 +49,12 @@ public enum ProtocolV2 {
         case auto = 2     // 裝置自動（低電量、空間滿）
     }
 
+    /// getInfo 的 capabilities 位元。
+    public enum Capabilities {
+        /// 支援 setFault（只有虛擬裝置）。
+        public static let faultInjection: UInt16 = 1 << 0
+    }
+
     public enum StreamFlags {
         public static let resend: UInt8 = 1 << 0
         public static let sessionStart: UInt8 = 1 << 1

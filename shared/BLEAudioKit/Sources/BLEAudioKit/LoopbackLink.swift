@@ -7,6 +7,8 @@ public final class LoopbackLink: DeviceLink, VirtualDeviceTransport {
         public var mtu = 247
         /// 模擬掃描 + 連線 + 探索所需時間。
         public var connectDelay: TimeInterval = 0.3
+        /// 故障注入斷線後多久開始重連（模擬 iOS 重新掃描、連線）。
+        public var faultReconnectDelay: TimeInterval = 0.5
         public var device = VirtualDevice.Config()
 
         public init() {}
@@ -118,6 +120,11 @@ public final class LoopbackLink: DeviceLink, VirtualDeviceTransport {
     }
 
     public var maxNotifyLength: Int { config.mtu - 3 }
+
+    public func dropConnection(reason: String) {
+        drop(reason: reason, next: wantConnected ? .waitingReconnect : .idle)
+        queue.asyncAfter(deadline: .now() + config.faultReconnectDelay) { [weak self] in self?.attemptConnect() }
+    }
 
     public func devicePowerChanged(on: Bool) {
         if on { attemptConnect() }

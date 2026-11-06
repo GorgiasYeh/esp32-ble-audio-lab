@@ -40,6 +40,8 @@ public final class FileSyncClient {
     public private(set) var bytesReceived = 0
     public private(set) var resumedCount = 0
     public private(set) var crcFailures = 0
+    /// 發現缺塊（或裝置傳完但還沒收滿）而立刻重讀的次數。
+    public private(set) var rereadCount = 0
 
     private let partialDirectory: URL
     private var listed: [FileEntry] = []
@@ -51,6 +53,8 @@ public final class FileSyncClient {
     private var retriedAfterCRC = Set<UInt32>()
     private var roundCount = 0
     private var needsAnotherRound = false
+    /// 已送 readFile、還沒收到回應：這段時間的缺塊可能是舊傳輸留下的，不重複要求。
+    private var awaitingReadAck = false
 
     public init(partialDirectory: URL) {
         self.partialDirectory = partialDirectory
@@ -75,6 +79,7 @@ public final class FileSyncClient {
         if phase != .idle { onLog?("同步暫停（斷線）：\(describe(phase))") }
         current = nil
         queue = []
+        awaitingReadAck = false
         phase = .idle
     }
 
@@ -95,6 +100,7 @@ public final class FileSyncClient {
                 nextFile()
             }
         case (.readFile, .reading(let session, _, _)):
+            awaitingReadAck = false
             guard r.result == .ok, case let .readFile(length) = r.body else {
                 if r.result == .busy { return } // 等逾時再試
                 onLog?("readFile session=\(session) 失敗：\(r.result)，略過")
@@ -123,14 +129,36 @@ public final class FileSyncClient {
 
     public func handleChunk(_ c: FileChunk) {
         guard case let .reading(session, _, total) = phase, c.session == session else { return }
-        // 分塊必須連續；不連續就丟掉，等逾時從目前位置重讀。
-        guard Int(c.offset) == partial.count else { return }
+        // 分塊必須連續。跳號（中間有塊遺失）就丟掉，並立刻從缺的地方重讀（裝置以新的 readFile 取代舊的傳輸）。
+        guard Int(c.offset) == partial.count else {
+            if Int(c.offset) > partial.count { reread(session, reason: "缺塊 offset \(partial.count)") }
+            return
+        }
         partial.append(c.data)
         appendToDisk(c.data)
         bytesReceived += c.data.count
         lastProgress = Date()
         phase = .reading(session: session, received: partial.count, total: total)
         if partial.count >= total { verify() }
+    }
+
+    /// 裝置的狀態顯示沒有在傳檔（Status flags bit2 = 0）：若還沒收滿，代表最後幾塊遺失，立刻重讀。
+    public func deviceTransferIdle() {
+        guard case let .reading(session, received, total) = phase, received < total else { return }
+        reread(session, reason: "裝置已傳完，還差 \(total - received) bytes")
+    }
+
+    private func reread(_ session: UInt32, reason: String) {
+        guard !awaitingReadAck else { return }
+        rereadCount += 1
+        lastProgress = Date()
+        onLog?("\(reason)，從 \(partial.count) 重讀 session=\(session)")
+        readFile(session, from: partial.count)
+    }
+
+    private func readFile(_ session: UInt32, from offset: Int) {
+        awaitingReadAck = true
+        send?(.readFile(session: session, offset: UInt32(offset), length: 0))
     }
 
     /// 定期呼叫（例如每秒）：卡住太久就重送目前這一步。
@@ -142,7 +170,7 @@ public final class FileSyncClient {
         case let .reading(session, received, _):
             onLog?("讀檔逾時，從 \(received) 續傳 session=\(session)")
             resumedCount += 1
-            send?(.readFile(session: session, offset: UInt32(received), length: 0))
+            readFile(session, from: received)
         case let .markers(session): send?(.getMarkers(session: session, startIndex: UInt16(markers.count)))
         case let .deleting(session): send?(.deleteFile(session: session))
         case .idle: break
@@ -175,7 +203,7 @@ public final class FileSyncClient {
         phase = .reading(session: e.session, received: partial.count, total: Int(e.size))
         lastProgress = Date()
         if partial.count == Int(e.size) { verify(); return }
-        send?(.readFile(session: e.session, offset: UInt32(partial.count), length: 0))
+        readFile(e.session, from: partial.count)
     }
 
     private func verify() {

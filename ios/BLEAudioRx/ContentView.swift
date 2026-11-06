@@ -77,17 +77,31 @@ private struct DeviceTab: View {
                     Section("本次接收（即時串流存檔）") {
                         Row("檔案", f.fileName)
                         Row("已寫入", Self.duration(frames: f.frames))
-                        Row("遺失 frame", "\(f.lostFrames)", highlight: f.lostFrames > 0)
+                        Row("目前缺 frame", "\(f.lostFrames)", highlight: f.lostFrames > 0)
+                        Row("補傳補回", "\(f.recoveredFrames ?? 0) frame")
                         Row("標記", "\(f.markers.count)")
-                        if f.joinedLate { Text("中途才連上：開頭只在裝置上，停止後會從裝置讀完整檔補齊").font(.caption).foregroundStyle(.secondary) }
+                        if f.joinedLate { Text("中途才連上：開頭由補傳要回來；停止後也會從裝置讀完整檔").font(.caption).foregroundStyle(.secondary) }
                     }
+                }
+
+                Section("補傳（斷線、掉包的缺口）") {
+                    Row("進行中", s.resendInFlight ?? "—")
+                    Row("請求次數", "\(s.resendRequests)")
+                    Row("補回 frame（本次統計）", "\(s.recoveredFrames)")
+                    Text("發現 seq 缺口就向裝置要那一段（一次最多 200 個 frame），即時串流優先；錄完後仍以裝置上的完整檔為正本。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+
+                if s.faultSupported {
+                    FaultSection(fault: s.fault, ready: s.linkReady) { rx.setFault($0) }
                 }
 
                 Section("同步（裝置上的檔案 → App）") {
                     Row("進度", s.syncPhase + (s.syncFiles.isEmpty ? "" : "（\(s.syncFiles)）"))
                     if let f = s.syncFraction, s.syncPhase != "閒置" { ProgressView(value: f) }
                     Row("已同步", "\(s.syncCompleted) 段")
-                    Row("續傳 / CRC 不符", "\(s.syncResumed) / \(s.syncCRCFailures)", highlight: s.syncCRCFailures > 0)
+                    Row("續傳 / 缺塊重讀 / CRC 不符", "\(s.syncResumed) / \(s.syncRereads) / \(s.syncCRCFailures)",
+                        highlight: s.syncCRCFailures > 0)
                     if let l = s.syncLast { Text(l).font(.caption).foregroundStyle(.secondary) }
                     Button("立即同步") { rx.syncNow() }.disabled(!s.linkReady)
                     Text("連上時自動同步；錄音中也可以，即時串流優先。驗過 CRC 並存好後才刪除裝置上的檔案。")
@@ -102,6 +116,50 @@ private struct DeviceTab: View {
     static func duration(frames: UInt32) -> String {
         let s = Int(frames) * ProtocolV2.frameMs / 1000
         return String(format: "%d:%02d", s / 60, s % 60)
+    }
+}
+
+// MARK: - 故障注入（F7）
+
+/// 虛擬裝置的 setFault：掉包、隨機斷線、降速。設定存在裝置上（重連後仍有效）。
+private struct FaultSection: View {
+    let fault: VirtualDevice.Fault
+    let ready: Bool
+    let apply: (VirtualDevice.Fault) -> Void
+
+    var body: some View {
+        Section("故障注入（只有虛擬裝置）") {
+            Picker("掉包", selection: binding(\.dropPermille)) {
+                Text("無").tag(UInt16(0))
+                Text("5%").tag(UInt16(50))
+                Text("10%").tag(UInt16(100))
+                Text("20%").tag(UInt16(200))
+            }
+            Picker("隨機斷線", selection: binding(\.disconnectAfterMs)) {
+                Text("不斷").tag(UInt32(0))
+                Text("約每 10 秒").tag(UInt32(10000))
+                Text("約每 30 秒").tag(UInt32(30000))
+            }
+            Picker("降速", selection: binding(\.throttlePercent)) {
+                Text("無").tag(UInt8(0))
+                Text("50%").tag(UInt8(50))
+                Text("80%").tag(UInt8(80))
+            }
+            if fault.isActive {
+                Button("全部關閉") { apply(VirtualDevice.Fault()) }.disabled(!ready)
+            }
+            Text("掉包只影響 Audio 與 File（狀態與指令回應不丟）；斷線後約 0.5 秒自動重連。P4 驗收：10% 掉包 + 隨機斷線下錄完，最終檔案缺 0 frame。")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .disabled(!ready)
+    }
+
+    private func binding<T>(_ key: WritableKeyPath<VirtualDevice.Fault, T>) -> Binding<T> {
+        Binding(get: { fault[keyPath: key] }, set: { v in
+            var f = fault
+            f[keyPath: key] = v
+            apply(f)
+        })
     }
 }
 
@@ -127,6 +185,7 @@ private struct DiagnosticsTab: View {
                     Row("遺失（seq 缺口）", "\(s.lost)", highlight: s.lost > 0)
                     Row("最大單次缺口", "\(s.maxGap)")
                     Row("重複 / 亂序補到", "\(s.duplicates) / \(s.outOfOrder)")
+                    Row("補傳補回", "\(s.recoveredFrames)")
                     Row("段數", "\(s.segments)")
                     Row("最後 seq", s.lastSeq.map(String.init) ?? "—")
                     Row("吞吐量（1 秒）", String(format: "%.2f KB/s", s.kBps1s))

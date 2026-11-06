@@ -11,10 +11,13 @@ public protocol VirtualDeviceTransport: AnyObject {
     var maxNotifyLength: Int { get }
     /// 裝置開關機（關機時應中斷連線、停止廣播）。
     func devicePowerChanged(on: Bool)
+    /// 故障注入：裝置主動中斷連線（傳輸層之後照常自動重連）。
+    func dropConnection(reason: String)
 }
 
 public extension VirtualDeviceTransport {
     func devicePowerChanged(on: Bool) {}
+    func dropConnection(reason: String) {}
     var maxNotifyLength: Int { AudioProtocol.minimumMTU - 3 }
 }
 
@@ -41,6 +44,8 @@ public final class VirtualDevice {
         /// 檔案傳輸節流：每 filePumpIntervalMs 送 fileChunksPerPump 個分塊（MTU 185 時約 35 KB/s）。
         public var fileChunksPerPump = 2
         public var filePumpIntervalMs = 10
+        /// 故障注入的亂數種子（0 = 每次不同）。測試用固定種子重現。
+        public var faultSeed: UInt64 = 0
         public var makeSource: () -> AudioSource = { ToneSource() }
         /// 每段重新建立編碼器。Opus 不可用時退回假資料。
         public var makeEncoder: () -> FrameEncoder = {
@@ -75,6 +80,32 @@ public final class VirtualDevice {
         var lastPercent: Int
     }
 
+    /// 進行中的補傳：`frames[i]` 是 seq = firstSeq + i 的 frame。
+    private struct ResendJob {
+        var session: UInt32
+        var firstSeq: UInt32
+        var frames: [Data]
+        var next = 0
+    }
+
+    /// 故障注入設定（setFault，只有虛擬裝置）。
+    public struct Fault: Equatable {
+        /// Audio / File notify 每千個丟幾個（假裝送出、其實沒送）。Status 不丟，指令與回應保持可靠。
+        public var dropPermille: UInt16 = 0
+        /// 連上後約這麼久（隨機 0.5–1.5 倍）主動斷線；0 = 不斷。每次重連都重新計時。
+        public var disconnectAfterMs: UInt32 = 0
+        /// 降速：每次送出有這個百分比的機率遇到「傳送佇列滿」（背壓），實際吞吐量約剩 (100 − N)%。
+        public var throttlePercent: UInt8 = 0
+
+        public init(dropPermille: UInt16 = 0, disconnectAfterMs: UInt32 = 0, throttlePercent: UInt8 = 0) {
+            self.dropPermille = dropPermille
+            self.disconnectAfterMs = disconnectAfterMs
+            self.throttlePercent = throttlePercent
+        }
+
+        public var isActive: Bool { dropPermille > 0 || disconnectAfterMs > 0 || throttlePercent > 0 }
+    }
+
     public weak var transport: VirtualDeviceTransport?
     public var onLog: ((String) -> Void)?
     /// 畫面模型與這次刷新方式（狀態有變才呼叫）。
@@ -97,7 +128,13 @@ public final class VirtualDevice {
     public private(set) var droppedLocal = 0
     public var pendingCount: Int { pending.count }
     public private(set) var fileBytesSent = 0
+    public private(set) var resendFramesSent = 0
+    public private(set) var fault = Fault()
+    /// 故障注入丟掉的 notify 數（Audio + File）。
+    public private(set) var faultDrops = 0
+    public private(set) var faultDisconnects = 0
     public var transferring: Bool { transfer != nil }
+    public var resending: Bool { resendJob != nil }
     public var connected: Bool { subscriberCount > 0 }
     public var sourceName: String { source.name }
 
@@ -117,13 +154,17 @@ public final class VirtualDevice {
     private var longPressWork: DispatchWorkItem?
     private var lastMarkerAt: DispatchTime?
     private var transfer: Transfer?
-    private var fileTimer: DispatchSourceTimer?
+    private var resendJob: ResendJob?
+    private var bulkTimer: DispatchSourceTimer?
+    private var rng: SplitMix64
+    private var faultGeneration = 0
 
     public init(config: Config = Config(), queue: DispatchQueue) {
         self.config = config
         self.queue = queue
         nextSession = config.firstSession
         source = config.makeSource()
+        rng = SplitMix64(seed: config.faultSeed != 0 ? config.faultSeed : UInt64.random(in: 1 ... .max))
         ui = DeviceUI(screen: .idle(unsynced: 0), connected: false, clock: nil,
                       battery: config.batteryPercent, led: .off)
     }
@@ -204,8 +245,13 @@ public final class VirtualDevice {
         if count == 0 {
             pending.removeAll()
             cancelTransfer(reason: "斷線")
+            cancelResend(reason: "斷線")
+            faultGeneration += 1
         }
-        if before == 0, count > 0 { sendStatusSnapshot() }
+        if before == 0, count > 0 {
+            sendStatusSnapshot()
+            scheduleFaultDisconnect()
+        }
         if (before == 0) != (count == 0) { render() }
     }
 
@@ -217,6 +263,8 @@ public final class VirtualDevice {
 
     public func shutdown() {
         cancelTransfer(reason: "關閉")
+        cancelResend(reason: "關閉")
+        faultGeneration += 1
         if recording != nil { stopRecording(source: .device, reason: .user) }
         stopTimer()
     }
@@ -244,7 +292,8 @@ public final class VirtualDevice {
         let op = cmd.opcode
         switch cmd {
         case .getInfo:
-            respond(op, req, .ok, .info(DeviceInfo(capabilities: 0, firmware: config.firmware)))
+            respond(op, req, .ok, .info(DeviceInfo(capabilities: ProtocolV2.Capabilities.faultInjection,
+                                                   firmware: config.firmware)))
         case .startRecording:
             guard recording == nil else { return respond(op, req, .invalidState) }
             guard freeMinutes > 0 else { return respond(op, req, .noSpace) }
@@ -273,18 +322,20 @@ public final class VirtualDevice {
         case let .readFile(session, offset, length):
             if recording?.session == session { return respond(op, req, .invalidState) }
             guard let r = storedRecordings.first(where: { $0.session == session }) else { return respond(op, req, .notFound) }
-            guard transfer == nil else { return respond(op, req, .busy) }
             let size = r.fileData.count
             guard Int(offset) <= size else { return respond(op, req, .badParam) }
             let remaining = size - Int(offset)
             let n = length == 0 ? remaining : min(Int(length), remaining)
             respond(op, req, .ok, .readFile(length: UInt32(n)))
+            // 新的 readFile 取代進行中的傳檔（App 發現缺塊時立刻從缺的地方重讀，ADR 0006）。
+            if let old = transfer { stopTransfer(); onLog?("傳檔改從 \(offset) 重讀 session=\(session)（原本在 \(old.next)）") }
             startTransfer(Transfer(session: session, data: r.fileData, next: Int(offset), end: Int(offset) + n,
                                    lastPercent: -1))
         case let .deleteFile(session):
             if recording?.session == session { return respond(op, req, .invalidState) }
             guard let i = storedRecordings.firstIndex(where: { $0.session == session }) else { return respond(op, req, .notFound) }
             if transfer?.session == session { cancelTransfer(reason: "刪除") }
+            if resendJob?.session == session { cancelResend(reason: "刪除") }
             storedRecordings.remove(at: i)
             onLog?("刪除 session=\(session)（App 已確認）")
             respond(op, req, .ok)
@@ -298,9 +349,22 @@ public final class VirtualDevice {
             let n = DeviceMessage.maxMarkerFrames(mtu: maxNotify + 3)
             respond(op, req, .ok, .markers(total: UInt16(markers.count), startIndex: start,
                                           frames: Array(markers.dropFirst(Int(start)).prefix(n))))
-        case .resend, .setFault:
-            // P4 實作（補傳、故障注入）
-            respond(op, req, .unsupported)
+        case let .resend(session, from, to):
+            let frames: [Data]
+            if recording?.session == session { frames = recording!.frames }
+            else if let r = storedRecordings.first(where: { $0.session == session }) { frames = r.frames }
+            else { return respond(op, req, .notFound) }
+            guard to < UInt32(frames.count) else { return respond(op, req, .badParam) }
+            respond(op, req, .ok)
+            // 新的 resend 取代進行中的（App 一次只等一個範圍）。
+            resendJob = ResendJob(session: session, firstSeq: from, frames: Array(frames[Int(from) ... Int(to)]))
+            startBulkTimer()
+            pump()
+        case let .setFault(drop, ms, throttle):
+            fault = Fault(dropPermille: drop, disconnectAfterMs: ms, throttlePercent: throttle)
+            onLog?("故障注入：掉包 \(drop)‰、斷線 \(ms) ms、降速 \(throttle)%")
+            respond(op, req, .ok)
+            scheduleFaultDisconnect()
         }
     }
 
@@ -376,6 +440,83 @@ public final class VirtualDevice {
         enqueue(StreamPacket(session: r.session, seq: seq, flags: flags, frames: frames).encode())
     }
 
+    // MARK: - 補傳（F4）
+
+    /// 送出下一批補傳封包（flags bit0）。每包塞滿 MTU 能放的 frame。
+    private func pumpResend(budget: inout Int) {
+        guard var job = resendJob else { return }
+        let limit = maxNotify
+        while budget > 0, job.next < job.frames.count {
+            var batch: [Data] = []
+            var size = ProtocolV2.streamHeaderSize
+            while job.next + batch.count < job.frames.count, batch.count < 255 {
+                let f = job.frames[job.next + batch.count]
+                guard size + 1 + f.count <= limit || batch.isEmpty else { break }
+                batch.append(f)
+                size += 1 + f.count
+            }
+            let packet = StreamPacket(session: job.session, seq: job.firstSeq + UInt32(job.next),
+                                      flags: ProtocolV2.StreamFlags.resend, frames: batch)
+            guard emitAudio(packet.encode()) else { backpressureEvents += 1; budget = 0; break }
+            job.next += batch.count
+            resendFramesSent += batch.count
+            budget -= 1
+        }
+        if job.next >= job.frames.count {
+            resendJob = nil
+            onLog?("補傳完成 session=\(job.session) seq \(job.firstSeq)...\(job.firstSeq + UInt32(job.frames.count) - 1)")
+        } else {
+            resendJob = job
+        }
+    }
+
+    private func cancelResend(reason: String) {
+        guard let job = resendJob else { return }
+        resendJob = nil
+        onLog?("補傳中斷 session=\(job.session)（\(reason)）")
+    }
+
+    // MARK: - 故障注入（F7）
+
+    /// 經過故障注入的 Audio notify。回傳 false = 背壓（降速）；被「丟掉」的也回 true（裝置以為送出了）。
+    private func emitAudio(_ data: Data) -> Bool {
+        guard let transport else { return false }
+        if throttled() { return false }
+        if dropped() { return true }
+        return transport.sendAudio(data)
+    }
+
+    private func emitFile(_ data: Data) -> Bool {
+        guard let transport else { return false }
+        if throttled() { return false }
+        if dropped() { return true }
+        return transport.sendFile(data)
+    }
+
+    private func throttled() -> Bool {
+        fault.throttlePercent > 0 && rng.next() % 100 < UInt64(fault.throttlePercent)
+    }
+
+    private func dropped() -> Bool {
+        guard fault.dropPermille > 0, rng.next() % 1000 < UInt64(fault.dropPermille) else { return false }
+        faultDrops += 1
+        return true
+    }
+
+    private func scheduleFaultDisconnect() {
+        faultGeneration += 1
+        guard connected, fault.disconnectAfterMs > 0 else { return }
+        let gen = faultGeneration
+        let base = Double(fault.disconnectAfterMs)
+        let ms = Int(base * (0.5 + Double(rng.next() % 1000) / 1000))
+        queue.asyncAfter(deadline: .now() + .milliseconds(ms)) { [weak self] in
+            guard let self, self.faultGeneration == gen, self.connected else { return }
+            self.faultDisconnects += 1
+            self.onLog?("故障注入：主動斷線（連上 \(ms) ms 後）")
+            self.transport?.dropConnection(reason: "fault")
+        }
+    }
+
     // MARK: - 檔案傳輸
 
     private var maxNotify: Int { transport?.maxNotifyLength ?? (AudioProtocol.minimumMTU - 3) }
@@ -386,24 +527,46 @@ public final class VirtualDevice {
         sendStatusSnapshot()
         render()
         if t.next >= t.end { finishTransfer(); return }
-        if config.usesTimer {
-            let timer = DispatchSource.makeTimerSource(queue: queue)
-            timer.schedule(deadline: .now(), repeating: .milliseconds(config.filePumpIntervalMs))
-            timer.setEventHandler { [weak self] in self?.pumpFile() }
-            fileTimer = timer
-            timer.resume()
-        }
+        startBulkTimer()
     }
 
-    /// 送出下一批檔案分塊。即時音訊優先：音訊背壓佇列有東西時先不送檔案。測試可直接呼叫。
-    public func pumpFile() {
-        guard var t = transfer, pending.isEmpty, let transport else { return }
+    /// 補傳與傳檔共用的計時器：每 filePumpIntervalMs 送 fileChunksPerPump 個 notify。
+    private func startBulkTimer() {
+        guard config.usesTimer, bulkTimer == nil else { return }
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now(), repeating: .milliseconds(config.filePumpIntervalMs))
+        timer.setEventHandler { [weak self] in self?.pump() }
+        bulkTimer = timer
+        timer.resume()
+    }
+
+    private func stopBulkTimerIfIdle() {
+        guard transfer == nil, resendJob == nil else { return }
+        bulkTimer?.cancel()
+        bulkTimer = nil
+    }
+
+    /// 送出下一批補傳封包與檔案分塊。測試可直接呼叫。
+    public func pumpFile() { pump() }
+
+    /// 優先順序：即時音訊 > 補傳 > 檔案。即時音訊背壓佇列有東西時，先不送其他的。
+    private func pump() {
+        flush()
+        guard pending.isEmpty else { return }
+        var budget = config.fileChunksPerPump
+        pumpResend(budget: &budget)
+        pumpFileChunks(budget: budget)
+        stopBulkTimerIfIdle()
+    }
+
+    private func pumpFileChunks(budget: Int) {
+        guard var t = transfer, budget > 0 else { return }
         let chunk = max(1, maxNotify - ProtocolV2.fileChunkHeaderSize)
-        for _ in 0 ..< config.fileChunksPerPump {
+        for _ in 0 ..< budget {
             guard t.next < t.end else { break }
             let n = min(chunk, t.end - t.next)
             let data = FileChunk(session: t.session, offset: UInt32(t.next), data: t.data.subdata(in: t.next ..< t.next + n)).encode()
-            guard transport.sendFile(data) else { backpressureEvents += 1; break }
+            guard emitFile(data) else { backpressureEvents += 1; break }
             t.next += n
             fileBytesSent += n
         }
@@ -416,21 +579,22 @@ public final class VirtualDevice {
 
     private func finishTransfer() {
         guard let t = transfer else { return }
-        fileTimer?.cancel()
-        fileTimer = nil
-        transfer = nil
+        stopTransfer()
         onLog?("傳檔完成 session=\(t.session)")
-        sendStatusSnapshot()
+        sendStatusSnapshot() // syncing = 0：App 若還沒收滿（最後幾塊遺失）可立刻重讀
         render()
     }
 
     private func cancelTransfer(reason: String) {
         guard let t = transfer else { return }
-        fileTimer?.cancel()
-        fileTimer = nil
-        transfer = nil
+        stopTransfer()
         onLog?("傳檔中斷 session=\(t.session) 於 \(t.next)（\(reason)）")
         render()
+    }
+
+    private func stopTransfer() {
+        transfer = nil
+        stopBulkTimerIfIdle()
     }
 
     // MARK: - 開關機
@@ -465,9 +629,9 @@ public final class VirtualDevice {
 
     /// 背壓時暫存、不跳 seq，App 看到的缺口才是傳輸層造成的真缺口。
     private func flush() {
-        guard let transport else { return }
+        guard transport != nil else { return }
         while let next = pending.first {
-            if transport.sendAudio(next) {
+            if emitAudio(next) {
                 pending.removeFirst()
                 sent &+= 1
             } else {
@@ -566,4 +730,17 @@ public final class VirtualDevice {
     }
 
     private static func minute(_ d: Date?) -> Int? { d.map { Int($0.timeIntervalSince1970 / 60) } }
+}
+
+/// 小而快、可設定種子的亂數產生器（故障注入可重現）。
+struct SplitMix64 {
+    private var state: UInt64
+    init(seed: UInt64) { state = seed }
+    mutating func next() -> UInt64 {
+        state &+= 0x9E37_79B9_7F4A_7C15
+        var z = state
+        z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+        z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+        return z ^ (z >> 31)
+    }
 }

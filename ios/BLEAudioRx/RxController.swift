@@ -26,6 +26,14 @@ struct RxSnapshot {
     var syncResumed = 0
     var syncCRCFailures = 0
     var syncLast: String?
+    var syncRereads = 0
+    // 補傳（P4）
+    var resendRequests = 0
+    var resendInFlight: String?
+    var recoveredFrames: UInt64 = 0
+    // 故障注入（P4，只有虛擬裝置）
+    var faultSupported = false
+    var fault = VirtualDevice.Fault()
     // 統計
     var received: UInt64 = 0
     var receivedFrames: UInt64 = 0
@@ -65,6 +73,9 @@ final class RxController: NSObject, ObservableObject, @unchecked Sendable {
     private let sync = FileSyncClient(partialDirectory: RecordingStore.directory.appendingPathComponent("incoming"))
     private var syncProgress: FileSyncClient.Progress?
     private var syncLast: String?
+    /// 即時串流的缺口補傳（F4）。
+    private let resend = ResendClient()
+    private var fault = VirtualDevice.Fault()
     private var lastAutoSync = Date.distantPast
     private var disconnects = 0
     private var device: StatusSnapshot?
@@ -110,6 +121,8 @@ final class RxController: NSObject, ObservableObject, @unchecked Sendable {
             Task { @MainActor in self?.store.reload() }
         }
         setUpSync()
+        resend.send = { [weak self] cmd in self?.send(cmd) }
+        resend.onLog = { [weak self] msg in self?.logEvent("resend", detail: msg) }
         // 在 queue 上建立並設好 delegate，避免 BLELink 的狀態還原回呼早於 delegate 設定。
         // BLELink 必須在 App 啟動時建立才能接手狀態還原。
         queue.sync {
@@ -200,6 +213,15 @@ final class RxController: NSObject, ObservableObject, @unchecked Sendable {
 
     func syncNow() { queue.async { self.startSync(reason: "manual") } }
 
+    /// 故障注入（setFault，只有虛擬裝置支援）。裝置記住設定；重連後仍有效。
+    func setFault(_ f: VirtualDevice.Fault) {
+        queue.async {
+            self.fault = f
+            self.publish()
+        }
+        send(.setFault(dropPermille: f.dropPermille, disconnectAfterMs: f.disconnectAfterMs, throttlePercent: f.throttlePercent))
+    }
+
     func startRecording() { send(.startRecording) }
     func stopRecording() { send(.stopRecording) }
     func addMarker() { send(.addMarker) }
@@ -262,6 +284,10 @@ final class RxController: NSObject, ObservableObject, @unchecked Sendable {
                 sync.handleResponse(r) // 錯誤由同步流程自己處理（重試／略過），不顯示成指令失敗
                 break
             }
+            if r.opcode == .resend {
+                resend.handleResponse(r) // 同上：失敗就等結束後由讀檔補齊
+                break
+            }
             if r.result != .ok {
                 lastError = "\(Self.label(r.opcode))失敗：\(Self.label(r.result))"
             }
@@ -295,6 +321,7 @@ final class RxController: NSObject, ObservableObject, @unchecked Sendable {
     private func applyStatus(_ s: StatusSnapshot) {
         device = s
         recorder.status(s)
+        if !s.syncing { sync.deviceTransferIdle() } // 裝置傳完了但還沒收滿：最後幾塊遺失，立刻重讀
         autoSyncIfNeeded()
     }
 
@@ -365,13 +392,20 @@ final class RxController: NSObject, ObservableObject, @unchecked Sendable {
             logEvent("bad_packet", detail: "len=\(data.count)")
             return
         }
+        windowBytes += UInt64(data.count)
+        if packet.flags & ProtocolV2.StreamFlags.resend != 0 {
+            stats.recordResent(packet, byteCount: data.count)
+            recorder.handleResent(packet)
+            resend.handleResent(packet, assembler: recorder.assembler)
+            tick()
+            return
+        }
         let lostBefore = stats.lost
         stats.record(packet, byteCount: data.count)
-        windowBytes += UInt64(data.count)
         if stats.lost > lostBefore {
             logEvent("gap", detail: "session=\(packet.session) seq=\(packet.seq) missing=\(stats.lost - lostBefore)")
         }
-        recorder.handle(packet)
+        if recorder.handle(packet) { resend.poll(recorder.assembler) }
         // 背景時計時器可能不跑，靠收包順便寫每秒統計。
         tick()
     }
@@ -394,6 +428,7 @@ final class RxController: NSObject, ObservableObject, @unchecked Sendable {
             }
             recorder.periodicSave()
             sync.tick(now: now)
+            resend.poll(recorder.assembler, now: now)
             autoSyncIfNeeded()
             logger.write(event: "stat", context: context, stats: stats, kBps1s: kBps1s,
                          kBpsAvg: averageKBps, mtu: link.mtu)
@@ -440,6 +475,12 @@ final class RxController: NSObject, ObservableObject, @unchecked Sendable {
         s.syncResumed = sync.resumedCount
         s.syncCRCFailures = sync.crcFailures
         s.syncLast = syncLast
+        s.syncRereads = sync.rereadCount
+        s.resendRequests = resend.requests
+        s.resendInFlight = resend.inFlight.map { "seq \($0.range.lowerBound)…\($0.range.upperBound)" }
+        s.recoveredFrames = stats.recovered
+        s.faultSupported = (deviceInfo?.capabilities ?? 0) & ProtocolV2.Capabilities.faultInjection != 0
+        s.fault = fault
         s.received = stats.received
         s.receivedFrames = stats.receivedFrames
         s.lost = stats.lost
@@ -501,8 +542,9 @@ final class RxController: NSObject, ObservableObject, @unchecked Sendable {
         case .readFile: "讀檔"
         case .deleteFile: "刪除裝置檔案"
         case .getMarkers: "讀取標記"
+        case .resend: "補傳"
+        case .setFault: "故障注入"
         case .none: "未知指令"
-        default: "\(op!)"
         }
     }
 
@@ -544,7 +586,7 @@ extension RxController: DeviceLinkDelegate {
     func link(_ link: DeviceLink, didChangeState state: LinkState) {
         guard link === self.link else { return }
         logEvent("conn_state", detail: state.label)
-        if state == .ready { handshake() } else { sync.linkDown() }
+        if state == .ready { handshake() } else { sync.linkDown(); resend.linkDown() }
         publish()
     }
 
