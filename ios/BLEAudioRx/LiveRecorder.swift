@@ -19,6 +19,8 @@ struct RecordingMeta: Codable, Identifiable, Equatable {
     var joinedLate: Bool
     var size: Int
     var crc32: UInt32
+    /// 由 P3 讀檔取得的完整檔（裝置上的正本，已驗 CRC）；即時串流存的為 nil。
+    var syncedFromDevice: Bool?
 
     var startDate: Date { startUnix > 0 ? Date(timeIntervalSince1970: TimeInterval(startUnix)) : receivedAt }
     var duration: TimeInterval { Double(frames) * Double(ProtocolV2.frameMs) / 1000 }
@@ -126,4 +128,45 @@ final class LiveRecorder {
     }
 
     func periodicSave() { save(force: false) }
+}
+
+/// 把從裝置讀回、已驗 CRC 的完整檔併進錄音清單（ADR 0005：裝置檔與 App 正本同格式，直接覆蓋）。
+/// 同一段已有即時串流存的檔就換掉它（補齊斷線缺口、中途才連上的開頭）；沒有就新增一筆。
+enum RecordingMerge {
+    static func save(_ p: FileSyncClient.Pulled, deviceName: String) throws -> RecordingMeta {
+        guard let file = BAF.decode(p.data) else { throw CocoaError(.fileReadCorruptFile) }
+        let dir = RecordingStore.directory
+        let metas = ((try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? [])
+            .filter { $0.pathExtension == "json" }
+            .compactMap { try? JSONDecoder().decode(RecordingMeta.self, from: Data(contentsOf: $0)) }
+        // 同裝置、同段號、開始時間相同（或即時串流沒拿到開始時間），且還沒被同步過的才算同一段。
+        let existing = metas.filter {
+            $0.session == p.entry.session && $0.deviceName == deviceName && $0.syncedFromDevice != true
+                && ($0.startUnix == p.entry.startUnix || $0.startUnix == 0)
+        }.max { $0.receivedAt < $1.receivedAt }
+
+        var m: RecordingMeta
+        if let existing {
+            m = existing
+        } else {
+            let f = DateFormatter()
+            f.dateFormat = "yyyyMMdd-HHmmss"
+            let start = p.entry.startUnix > 0 ? Date(timeIntervalSince1970: TimeInterval(p.entry.startUnix)) : Date()
+            m = RecordingMeta(fileName: "S\(p.entry.session)-\(f.string(from: start)).baf", session: p.entry.session,
+                              deviceName: deviceName, startUnix: p.entry.startUnix, receivedAt: Date(), frames: 0,
+                              lostFrames: 0, markers: [], complete: false, joinedLate: false, size: 0, crc32: 0)
+        }
+        try p.data.write(to: m.bafURL, options: .atomic)
+        m.startUnix = p.entry.startUnix
+        m.frames = UInt32(file.frames.count)
+        m.lostFrames = UInt32(file.frames.filter(\.isEmpty).count)
+        m.markers = p.markers
+        m.complete = true
+        m.joinedLate = false
+        m.size = p.data.count
+        m.crc32 = p.entry.crc32
+        m.syncedFromDevice = true
+        try JSONEncoder().encode(m).write(to: m.metaURL, options: .atomic)
+        return m
+    }
 }

@@ -65,8 +65,10 @@
   驗收：模擬器內用虛擬電子紙按鍵開始 / 標記 / 停止，App 存成可播放檔案，兩邊狀態一致
   結果：2026-11-06 通過（iPhone 17 模擬器）。PWR 短按開始 → 觸控 2 次標記 → 長按停止：App 存成 `S1-….baf`，1100 frames（22.0 s）、0 遺失、標記 0:14 / 0:16，與裝置的 sessionStopped frames 相同；平均 59.4 B/frame（66 KB）。播放解碼正常（來源 demo-zh.wav），匯出 m4a 22.0 s / 48 kbps / 160 KB。`swift test` 42 個通過。
   未測：BLE 路徑（iPhone 連 mac-sim）待 iPhone 連上時補測；mac-sim 麥克風來源（ADR 0005 選用）未做。
-- [ ] **P3 檔案傳輸**：F3、F5
+- [x] **P3 檔案傳輸**：F3、F5
   驗收：錄完後把裝置上的檔案完整拉回 App，CRC 一致；中途斷線可續傳
+  結果：2026-11-06 通過（iPhone 17 模擬器）。錄音中兩次「模擬超出藍牙範圍」：即時串流存檔 5287 frames、缺 890 frame（兩個缺口 326 + 564）。長按停止後 App 自動同步：listFiles → readFile 319 KB（約 6.8 s，虛擬裝置每 10 ms 送 2 塊 ≈ 48 KB/s）→ CRC32 `C006166F` 相符 → getMarkers → 覆蓋原本的檔 → deleteFile；清單顯示「已從裝置同步」、缺 0 frame，裝置回到 0 段未同步。`swift test` 54 個通過，其中端到端測試（虛擬裝置 + LoopbackLink + `FileSyncClient`）在傳檔途中斷線、重連後從已收到的 offset 續傳，兩個檔案 byte 完全一致。
+  未測：模擬器內「同步中」斷線續傳只在單元／端到端測試驗過（檔案太小，手動來不及切）；BLE 路徑同 P2。
 - [ ] **P4 補傳與容錯**：F4、F7
   驗收：10% 掉包 + 隨機斷線下，最終檔案完整無缺口
 - [ ] **P5 實機與自我測試**：F8；mac-sim 換新架構；iPhone 重跑背景 / 鎖屏 / 通話（含 E0.5 延後的 T4、T5）

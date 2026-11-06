@@ -7,6 +7,8 @@ public struct DeviceUI: Equatable {
         case idle(unsynced: Int)
         case info(battery: Int, freeMinutes: Int, firmware: String, name: String)
         case recording(minutes: Int, markers: Int, offline: Bool)
+        /// 傳檔中（待機時）：目前這個檔案的進度（每 10% 更新）與尚未同步的段數。
+        case syncing(percent: Int, unsynced: Int)
         case off(unsynced: Int, lastRecording: Date?, battery: Int)
     }
 
@@ -15,6 +17,8 @@ public struct DeviceUI: Equatable {
         case on
         /// 離線錄音：1 s 亮 / 1 s 滅。
         case slowBlink
+        /// 傳檔中：每 3 s 閃一下。
+        case syncPulse
     }
 
     /// 短暫的 LED 提示，疊在 `led` 之上。

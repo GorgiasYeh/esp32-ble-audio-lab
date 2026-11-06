@@ -79,8 +79,19 @@ private struct DeviceTab: View {
                         Row("已寫入", Self.duration(frames: f.frames))
                         Row("遺失 frame", "\(f.lostFrames)", highlight: f.lostFrames > 0)
                         Row("標記", "\(f.markers.count)")
-                        if f.joinedLate { Text("中途才連上：開頭只在裝置上（P3 讀檔補齊）").font(.caption).foregroundStyle(.secondary) }
+                        if f.joinedLate { Text("中途才連上：開頭只在裝置上，停止後會從裝置讀完整檔補齊").font(.caption).foregroundStyle(.secondary) }
                     }
+                }
+
+                Section("同步（裝置上的檔案 → App）") {
+                    Row("進度", s.syncPhase + (s.syncFiles.isEmpty ? "" : "（\(s.syncFiles)）"))
+                    if let f = s.syncFraction, s.syncPhase != "閒置" { ProgressView(value: f) }
+                    Row("已同步", "\(s.syncCompleted) 段")
+                    Row("續傳 / CRC 不符", "\(s.syncResumed) / \(s.syncCRCFailures)", highlight: s.syncCRCFailures > 0)
+                    if let l = s.syncLast { Text(l).font(.caption).foregroundStyle(.secondary) }
+                    Button("立即同步") { rx.syncNow() }.disabled(!s.linkReady)
+                    Text("連上時自動同步；錄音中也可以，即時串流優先。驗過 CRC 並存好後才刪除裝置上的檔案。")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
             }
             .monospacedDigit()

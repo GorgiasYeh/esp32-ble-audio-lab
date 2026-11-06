@@ -12,6 +12,7 @@ final class Simulator: NSObject, CBPeripheralManagerDelegate, VirtualDeviceTrans
     private var audioChar: CBMutableCharacteristic!
     private var controlChar: CBMutableCharacteristic!
     private var statusChar: CBMutableCharacteristic!
+    private var fileChar: CBMutableCharacteristic!
     private var subscribers: [UUID: CBCentral] = [:]
     private var statsTimer: DispatchSourceTimer?
 
@@ -48,6 +49,16 @@ final class Simulator: NSObject, CBPeripheralManagerDelegate, VirtualDeviceTrans
         manager.updateValue(data, for: audioChar, onSubscribedCentrals: nil)
     }
 
+    func sendFile(_ data: Data) -> Bool {
+        guard fileChar != nil else { return true }
+        return manager.updateValue(data, for: fileChar, onSubscribedCentrals: nil)
+    }
+
+    /// 所有訂閱者中最小的 notify 長度（MTU − 3）。
+    var maxNotifyLength: Int {
+        subscribers.values.map(\.maximumUpdateValueLength).min() ?? AudioProtocol.minimumMTU - 3
+    }
+
     func sendStatus(_ data: Data) {
         guard statusChar != nil else { return }
         _ = manager.updateValue(data, for: statusChar, onSubscribedCentrals: nil)
@@ -70,7 +81,7 @@ final class Simulator: NSObject, CBPeripheralManagerDelegate, VirtualDeviceTrans
         statusChar = CBMutableCharacteristic(
             type: AudioProtocol.statusUUID, properties: [.read, .notify], value: nil, permissions: [.readable])
         // v0.2：檔案傳輸（P3 才會送資料）
-        let fileChar = CBMutableCharacteristic(
+        fileChar = CBMutableCharacteristic(
             type: AudioProtocol.fileUUID, properties: [.notify], value: nil, permissions: [])
 
         let service = CBMutableService(type: AudioProtocol.serviceUUID, primary: true)

@@ -5,16 +5,21 @@ public protocol VirtualDeviceTransport: AnyObject {
     /// 送出 Audio notify。回傳 false 代表傳送佇列滿，稍後會收到 `transportReady()`。
     func sendAudio(_ data: Data) -> Bool
     func sendStatus(_ data: Data)
+    /// 送出 File notify（檔案分塊）。回傳 false 代表傳送佇列滿。
+    func sendFile(_ data: Data) -> Bool
+    /// 一個 notify 最多幾 bytes（MTU − 3）。
+    var maxNotifyLength: Int { get }
     /// 裝置開關機（關機時應中斷連線、停止廣播）。
     func devicePowerChanged(on: Bool)
 }
 
 public extension VirtualDeviceTransport {
     func devicePowerChanged(on: Bool) {}
+    var maxNotifyLength: Int { AudioProtocol.minimumMTU - 3 }
 }
 
 /// 與傳輸無關的裝置邏輯（協定 v0.2）：錄音狀態機、PWR 鍵與觸控、LED / 畫面模型、
-/// Control 指令與回應、即時串流與背壓。韌體要實作相同行為
+/// Control 指令與回應、即時串流與背壓、檔案列表 / 讀取 / 刪除（模擬 SD 卡）。韌體要實作相同行為
 /// （規格：docs/research/ble-gatt.md、docs/research/device-ux.md）。
 /// 所有方法都必須在建立時傳入的 queue 上呼叫。
 public final class VirtualDevice {
@@ -33,6 +38,9 @@ public final class VirtualDevice {
         /// 模擬 SD 卡可錄的總分鐘數。
         public var storageMinutes = 600
         public var firstSession: UInt32 = 1
+        /// 檔案傳輸節流：每 filePumpIntervalMs 送 fileChunksPerPump 個分塊（MTU 185 時約 35 KB/s）。
+        public var fileChunksPerPump = 2
+        public var filePumpIntervalMs = 10
         public var makeSource: () -> AudioSource = { ToneSource() }
         /// 每段重新建立編碼器。Opus 不可用時退回假資料。
         public var makeEncoder: () -> FrameEncoder = {
@@ -47,6 +55,24 @@ public final class VirtualDevice {
         public var startUnix: UInt32
         public var frames: [Data]
         public var markers: [UInt32]
+        /// 結束時產生的 `.baf` 內容（錄音中為空）。
+        public var fileData = Data()
+        public var crc32: UInt32 = 0
+
+        var entry: FileEntry {
+            let size = fileData.isEmpty
+                ? RecordingFileHeader.size + frames.reduce(0) { $0 + 1 + $1.count } : fileData.count
+            return FileEntry(session: session, startUnix: startUnix, frames: UInt32(frames.count), size: UInt32(size),
+                             crc32: crc32, markers: UInt16(markers.count), recording: fileData.isEmpty)
+        }
+    }
+
+    private struct Transfer {
+        var session: UInt32
+        var data: Data
+        var next: Int
+        var end: Int
+        var lastPercent: Int
     }
 
     public weak var transport: VirtualDeviceTransport?
@@ -59,7 +85,7 @@ public final class VirtualDevice {
 
     public private(set) var poweredOn = true
     public private(set) var recording: Recording?
-    /// 已結束、尚未被 App 刪除的段（模擬 SD 卡；P3 起可列檔、讀檔）。
+    /// 已結束、尚未被 App 刪除的段（模擬 SD 卡）。
     public private(set) var storedRecordings: [Recording] = []
     public private(set) var subscriberCount = 0
     public private(set) var timeOffset: TimeInterval?
@@ -70,6 +96,8 @@ public final class VirtualDevice {
     public private(set) var backpressureEvents = 0
     public private(set) var droppedLocal = 0
     public var pendingCount: Int { pending.count }
+    public private(set) var fileBytesSent = 0
+    public var transferring: Bool { transfer != nil }
     public var connected: Bool { subscriberCount > 0 }
     public var sourceName: String { source.name }
 
@@ -88,6 +116,8 @@ public final class VirtualDevice {
     private var longPressFired = false
     private var longPressWork: DispatchWorkItem?
     private var lastMarkerAt: DispatchTime?
+    private var transfer: Transfer?
+    private var fileTimer: DispatchSourceTimer?
 
     public init(config: Config = Config(), queue: DispatchQueue) {
         self.config = config
@@ -171,15 +201,22 @@ public final class VirtualDevice {
     public func subscriberCountChanged(_ count: Int) {
         let before = subscriberCount
         subscriberCount = count
-        if count == 0 { pending.removeAll() }
+        if count == 0 {
+            pending.removeAll()
+            cancelTransfer(reason: "斷線")
+        }
         if before == 0, count > 0 { sendStatusSnapshot() }
         if (before == 0) != (count == 0) { render() }
     }
 
     /// 傳輸層佇列有空位時呼叫，補送背壓佇列。
-    public func transportReady() { flush() }
+    public func transportReady() {
+        flush()
+        pumpFile()
+    }
 
     public func shutdown() {
+        cancelTransfer(reason: "關閉")
         if recording != nil { stopRecording(source: .device, reason: .user) }
         stopTimer()
     }
@@ -227,8 +264,42 @@ public final class VirtualDevice {
             guard recording != nil else { return respond(op, req, .invalidState) }
             respond(op, req, .ok)
             addMarker(source: .app)
-        case .resend, .listFiles, .readFile, .deleteFile, .getMarkers, .setFault:
-            // P3（檔案）、P4（補傳、故障注入）實作
+        case let .listFiles(start):
+            var all = storedRecordings.map(\.entry)
+            if let r = recording { all.append(r.entry) }
+            let n = DeviceMessage.maxFileEntries(mtu: maxNotify + 3)
+            let page = Array(all.dropFirst(Int(start)).prefix(n))
+            respond(op, req, .ok, .files(total: UInt16(all.count), startIndex: start, entries: page))
+        case let .readFile(session, offset, length):
+            if recording?.session == session { return respond(op, req, .invalidState) }
+            guard let r = storedRecordings.first(where: { $0.session == session }) else { return respond(op, req, .notFound) }
+            guard transfer == nil else { return respond(op, req, .busy) }
+            let size = r.fileData.count
+            guard Int(offset) <= size else { return respond(op, req, .badParam) }
+            let remaining = size - Int(offset)
+            let n = length == 0 ? remaining : min(Int(length), remaining)
+            respond(op, req, .ok, .readFile(length: UInt32(n)))
+            startTransfer(Transfer(session: session, data: r.fileData, next: Int(offset), end: Int(offset) + n,
+                                   lastPercent: -1))
+        case let .deleteFile(session):
+            if recording?.session == session { return respond(op, req, .invalidState) }
+            guard let i = storedRecordings.firstIndex(where: { $0.session == session }) else { return respond(op, req, .notFound) }
+            if transfer?.session == session { cancelTransfer(reason: "刪除") }
+            storedRecordings.remove(at: i)
+            onLog?("刪除 session=\(session)（App 已確認）")
+            respond(op, req, .ok)
+            sendStatusSnapshot()
+            render()
+        case let .getMarkers(session, start):
+            let markers: [UInt32]
+            if recording?.session == session { markers = recording!.markers }
+            else if let r = storedRecordings.first(where: { $0.session == session }) { markers = r.markers }
+            else { return respond(op, req, .notFound) }
+            let n = DeviceMessage.maxMarkerFrames(mtu: maxNotify + 3)
+            respond(op, req, .ok, .markers(total: UInt16(markers.count), startIndex: start,
+                                          frames: Array(markers.dropFirst(Int(start)).prefix(n))))
+        case .resend, .setFault:
+            // P4 實作（補傳、故障注入）
             respond(op, req, .unsupported)
         }
     }
@@ -256,8 +327,10 @@ public final class VirtualDevice {
         stopTimer()
         // 最後一包（flags bit2）：把停止當下這 20 ms 編進去。
         encodeAndSend(final: true)
-        guard let r = recording else { return }
+        guard var r = recording else { return }
         recording = nil
+        r.fileData = BAF.encode(header: RecordingFileHeader(session: r.session, startUnix: r.startUnix), frames: r.frames)
+        r.crc32 = CRC32.checksum(r.fileData)
         storedRecordings.append(r)
         lastSource = src
         lastStopDate = deviceNow ?? Date()
@@ -301,6 +374,63 @@ public final class VirtualDevice {
         if seq == 0 { flags |= ProtocolV2.StreamFlags.sessionStart }
         if final { flags |= ProtocolV2.StreamFlags.sessionEnd }
         enqueue(StreamPacket(session: r.session, seq: seq, flags: flags, frames: frames).encode())
+    }
+
+    // MARK: - 檔案傳輸
+
+    private var maxNotify: Int { transport?.maxNotifyLength ?? (AudioProtocol.minimumMTU - 3) }
+
+    private func startTransfer(_ t: Transfer) {
+        transfer = t
+        onLog?("傳檔 session=\(t.session) bytes \(t.next)..<\(t.end)")
+        sendStatusSnapshot()
+        render()
+        if t.next >= t.end { finishTransfer(); return }
+        if config.usesTimer {
+            let timer = DispatchSource.makeTimerSource(queue: queue)
+            timer.schedule(deadline: .now(), repeating: .milliseconds(config.filePumpIntervalMs))
+            timer.setEventHandler { [weak self] in self?.pumpFile() }
+            fileTimer = timer
+            timer.resume()
+        }
+    }
+
+    /// 送出下一批檔案分塊。即時音訊優先：音訊背壓佇列有東西時先不送檔案。測試可直接呼叫。
+    public func pumpFile() {
+        guard var t = transfer, pending.isEmpty, let transport else { return }
+        let chunk = max(1, maxNotify - ProtocolV2.fileChunkHeaderSize)
+        for _ in 0 ..< config.fileChunksPerPump {
+            guard t.next < t.end else { break }
+            let n = min(chunk, t.end - t.next)
+            let data = FileChunk(session: t.session, offset: UInt32(t.next), data: t.data.subdata(in: t.next ..< t.next + n)).encode()
+            guard transport.sendFile(data) else { backpressureEvents += 1; break }
+            t.next += n
+            fileBytesSent += n
+        }
+        let percent = t.data.isEmpty ? 100 : t.next * 100 / t.data.count
+        let redraw = percent / 10 != t.lastPercent / 10
+        t.lastPercent = percent
+        transfer = t
+        if t.next >= t.end { finishTransfer() } else if redraw { render() }
+    }
+
+    private func finishTransfer() {
+        guard let t = transfer else { return }
+        fileTimer?.cancel()
+        fileTimer = nil
+        transfer = nil
+        onLog?("傳檔完成 session=\(t.session)")
+        sendStatusSnapshot()
+        render()
+    }
+
+    private func cancelTransfer(reason: String) {
+        guard let t = transfer else { return }
+        fileTimer?.cancel()
+        fileTimer = nil
+        transfer = nil
+        onLog?("傳檔中斷 session=\(t.session) 於 \(t.next)（\(reason)）")
+        render()
     }
 
     // MARK: - 開關機
@@ -372,6 +502,7 @@ public final class VirtualDevice {
             markers: UInt16(recording?.markers.count ?? 0),
             batteryPercent: UInt8(config.batteryPercent),
             timeValid: timeOffset != nil,
+            syncing: transfer != nil,
             freeMinutes: UInt16(clamping: freeMinutes),
             unsyncedFiles: UInt16(storedRecordings.count),
             source: lastSource)
@@ -411,6 +542,10 @@ public final class VirtualDevice {
             screen = .recording(minutes: r.frames.count * ProtocolV2.frameMs / 60_000, markers: r.markers.count,
                                 offline: !connected)
             led = connected ? .on : .slowBlink
+        } else if let t = transfer {
+            screen = .syncing(percent: t.data.isEmpty ? 100 : min(100, t.next * 100 / t.data.count) / 10 * 10,
+                              unsynced: storedRecordings.count)
+            led = .syncPulse
         } else if showingInfo {
             screen = .info(battery: config.batteryPercent, freeMinutes: freeMinutes, firmware: config.firmware,
                            name: config.name)

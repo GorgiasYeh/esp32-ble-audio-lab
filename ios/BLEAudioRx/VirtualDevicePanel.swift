@@ -73,6 +73,7 @@ final class VirtualPanelModel: ObservableObject {
         case .off: false
         case .on: true
         case .slowBlink: Int(t.timeIntervalSince1970) % 2 == 0
+        case .syncPulse: t.timeIntervalSince1970.truncatingRemainder(dividingBy: 3) < 0.1 // 每 3 秒亮 0.1 秒
         }
         let dt = t.timeIntervalSince(flashStart)
         switch flashKind {
@@ -225,6 +226,16 @@ private struct EPaperContent: View {
                 Text(markers > 0 ? "標記 \(markers)" : " ").font(.system(size: 13))
                 if offline { Text("離線・存在本機").font(.system(size: 13)) }
             }
+        case let .syncing(percent, unsynced):
+            VStack(spacing: 8) {
+                Text("同步中").font(.system(size: 32, weight: .medium))
+                ZStack(alignment: .leading) {
+                    Rectangle().stroke(ink, lineWidth: 2)
+                    Rectangle().fill(ink).frame(width: 150 * CGFloat(percent) / 100)
+                }
+                .frame(width: 150, height: 14)
+                Text("\(percent)%・剩 \(unsynced) 段").font(.system(size: 14))
+            }
         case let .off(unsynced, last, battery):
             VStack(spacing: 6) {
                 Text("已關機").font(.system(size: 30, weight: .medium))
@@ -240,6 +251,7 @@ private struct EPaperContent: View {
         case .idle: "短按 PWR 開始"
         case .info: "10 秒後返回"
         case .recording: "長按 PWR 停止"
+        case .syncing: "可照常按 PWR 錄音"
         case .off: nil
         }
     }

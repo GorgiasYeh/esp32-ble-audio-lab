@@ -144,6 +144,12 @@ UUID 以 `uuidgen` 產生（2026-11-06）。
 - 收到 `readFile` 的成功回應後，裝置依序送出 `[offset, offset + length)`；App 依 offset 寫入，收滿 length 即完成。
 - **續傳**：斷線後 App 以已收到的 bytes 作為新的 offset 再送 `readFile`。
 - **確認**：收完整個檔案後 App 算 CRC32，與 FileEntry 的 `crc32` 相同才送 `deleteFile`。不同就整檔重讀。
+- App 端實作（`FileSyncClient`，P3）的規則，韌體要配合：
+  - 分塊必須連續（`offset` = 已收到的 bytes），不連續的直接丟掉；3 s 沒有進度就從已收到的 offset 重送 `readFile`。
+  - 收到一半的資料存在 App 的暫存檔（以 session + start_unix + crc32 命名），App 重開後也能續傳；同一段的內容變了就不會接錯。
+  - CRC 不符：整檔重讀一次；再不符就略過，**留在裝置上**不刪。
+  - 刪除前先 `getMarkers`，並等 App 存好檔；App 存檔失敗也不刪。
+  - 裝置端：即時串流優先，File 分塊只在 Audio 沒有待送資料時送；訂閱取消（斷線）就停止這次傳檔。傳檔中 Status flags bit2 = 1，電子紙顯示「同步中」、LED 每 3 s 閃一下。
 
 ## 裝置端檔案格式（`.baf`）
 每段一個檔：16 bytes header + 連續的 `[len u8][Opus frame]`（與 Audio 封包的 frame 編碼相同）。
@@ -174,7 +180,7 @@ UUID 以 `uuidgen` 產生（2026-11-06）。
 
 **斷線後重連**：App 比對本地已收到的最大 seq 與 Status 的 `frames`，用 `resend` 補缺口；若該段已結束，改用 `readFile` 拉整個檔案。
 
-**傳檔**：`listFiles` → 每個 `recording = 0` 的檔案 `readFile` → 驗 CRC → `deleteFile`。
+**傳檔**：`listFiles` → 每個 `recording = 0` 的檔案 `readFile` → 驗 CRC → `getMarkers` → App 存檔 → `deleteFile`。App 在連上後 Status 顯示 `unsynced > 0`、或收到 `sessionStopped` 時自動開始；錄音中也可以同步。
 
 ## 錯誤處理
 - 格式錯誤也要回應：opcode 未知回 `unknown_opcode`；參數不足 / 超出範圍回 `bad_param`。少於 2 bytes（拿不到 req_id）時回 `bad_param`，opcode 用收到的第一個 byte（沒有則 0x00）、`req_id = 0`。

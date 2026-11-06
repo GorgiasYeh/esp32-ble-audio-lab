@@ -18,6 +18,14 @@ struct RxSnapshot {
     var lastWarning: String?
     // 本次接收
     var liveFile: RecordingMeta?
+    // 檔案同步（P3）
+    var syncPhase = "閒置"
+    var syncFraction: Double?
+    var syncFiles = ""
+    var syncCompleted = 0
+    var syncResumed = 0
+    var syncCRCFailures = 0
+    var syncLast: String?
     // 統計
     var received: UInt64 = 0
     var receivedFrames: UInt64 = 0
@@ -53,6 +61,11 @@ final class RxController: NSObject, ObservableObject, @unchecked Sendable {
     private var logger = StatsLogger()
     private var context = LogContext()
     private let recorder = LiveRecorder()
+    /// 裝置 → App 讀檔同步；收到一半的檔案放在 incoming/，可續傳。
+    private let sync = FileSyncClient(partialDirectory: RecordingStore.directory.appendingPathComponent("incoming"))
+    private var syncProgress: FileSyncClient.Progress?
+    private var syncLast: String?
+    private var lastAutoSync = Date.distantPast
     private var disconnects = 0
     private var device: StatusSnapshot?
     private var deviceInfo: DeviceInfo?
@@ -96,6 +109,7 @@ final class RxController: NSObject, ObservableObject, @unchecked Sendable {
             self?.logEvent("file_closed", detail: "\(m.fileName) frames=\(m.frames) lost=\(m.lostFrames) complete=\(m.complete)")
             Task { @MainActor in self?.store.reload() }
         }
+        setUpSync()
         // 在 queue 上建立並設好 delegate，避免 BLELink 的狀態還原回呼早於 delegate 設定。
         // BLELink 必須在 App 啟動時建立才能接手狀態還原。
         queue.sync {
@@ -184,6 +198,8 @@ final class RxController: NSObject, ObservableObject, @unchecked Sendable {
         }
     }
 
+    func syncNow() { queue.async { self.startSync(reason: "manual") } }
+
     func startRecording() { send(.startRecording) }
     func stopRecording() { send(.stopRecording) }
     func addMarker() { send(.addMarker) }
@@ -242,6 +258,10 @@ final class RxController: NSObject, ObservableObject, @unchecked Sendable {
             let req = pendingRequests.removeValue(forKey: r.reqID)
             let name = r.opcode.map { "\($0)" } ?? String(format: "0x%02X", r.rawOpcode)
             logEvent("response", detail: "\(name) req=\(r.reqID) result=\(r.result)")
+            if let op = r.opcode, Self.fileOps.contains(op) {
+                sync.handleResponse(r) // 錯誤由同步流程自己處理（重試／略過），不顯示成指令失敗
+                break
+            }
             if r.result != .ok {
                 lastError = "\(Self.label(r.opcode))失敗：\(Self.label(r.result))"
             }
@@ -261,6 +281,7 @@ final class RxController: NSObject, ObservableObject, @unchecked Sendable {
         case let .sessionStopped(session, frames, reason, source):
             logEvent("session_stopped", detail: "session=\(session) frames=\(frames) reason=\(reason) source=\(source)")
             recorder.sessionStopped(session: session, frames: frames)
+            startSync(reason: "session_stopped")
         case let .marker(session, frame, index, source):
             logEvent("marker", detail: "session=\(session) frame=\(frame) #\(index) source=\(source)")
             recorder.marker(session: session, frame: frame)
@@ -274,6 +295,67 @@ final class RxController: NSObject, ObservableObject, @unchecked Sendable {
     private func applyStatus(_ s: StatusSnapshot) {
         device = s
         recorder.status(s)
+        autoSyncIfNeeded()
+    }
+
+    // MARK: - 檔案同步（F5）
+
+    private static let fileOps: Set<ProtocolV2.Opcode> = [.listFiles, .readFile, .deleteFile, .getMarkers]
+
+    private func setUpSync() {
+        sync.send = { [weak self] cmd in self?.send(cmd) }
+        sync.onLog = { [weak self] msg in
+            self?.syncLast = msg
+            self?.logEvent("sync", detail: msg)
+        }
+        sync.onProgress = { [weak self] p in
+            guard let self else { return }
+            // 讀檔時每個分塊都會回報；只在百分比或階段改變時更新畫面。
+            let changed = Self.percent(p) != syncProgress.map(Self.percent) || !Self.samePhase(p.phase, syncProgress?.phase)
+            syncProgress = p
+            if changed { publish() }
+        }
+        sync.onPulled = { [weak self] pulled in
+            guard let self else { return false }
+            do {
+                let m = try RecordingMerge.save(pulled, deviceName: link.deviceName)
+                logEvent("sync_saved", detail: "\(m.fileName) frames=\(m.frames) markers=\(m.markers.count) crc=\(String(format: "%08X", m.crc32))")
+                Task { @MainActor in self.store.reload() }
+                return true
+            } catch {
+                logEvent("sync_save_failed", detail: "\(error)")
+                return false
+            }
+        }
+    }
+
+    /// 連上後收到狀態、或狀態顯示還有未同步檔案時自動同步（device-ux.md：連上就同步，錄音中也可以）。
+    /// 失敗時不要每個狀態封包都重來：至少隔 15 秒。
+    private func autoSyncIfNeeded() {
+        guard let d = device, d.unsyncedFiles > 0, link.state == .ready, sync.phase == .idle,
+              Date().timeIntervalSince(lastAutoSync) >= 15 else { return }
+        startSync(reason: "unsynced=\(d.unsyncedFiles)")
+    }
+
+    private func startSync(reason: String) {
+        guard link.state == .ready else { return }
+        lastAutoSync = Date()
+        logEvent("sync_start", detail: reason)
+        sync.start() // 已在同步中：這輪結束後再跑一輪（例如同步中又錄完一段）
+    }
+
+    private static func percent(_ p: FileSyncClient.Progress) -> Int {
+        if case let .reading(_, r, t) = p.phase, t > 0 { return r * 100 / t }
+        return -1
+    }
+
+    private static func samePhase(_ a: FileSyncClient.Phase, _ b: FileSyncClient.Phase?) -> Bool {
+        switch (a, b) {
+        case (.idle, .idle?), (.listing, .listing?): true
+        case let (.reading(s1, _, _), .reading(s2, _, _)?): s1 == s2
+        case let (.markers(s1), .markers(s2)?), let (.deleting(s1), .deleting(s2)?): s1 == s2
+        default: false
+        }
     }
 
     // MARK: - 音訊
@@ -311,6 +393,8 @@ final class RxController: NSObject, ObservableObject, @unchecked Sendable {
                 logEvent("cmd_timeout", detail: "\(p.op) req=\(req)")
             }
             recorder.periodicSave()
+            sync.tick(now: now)
+            autoSyncIfNeeded()
             logger.write(event: "stat", context: context, stats: stats, kBps1s: kBps1s,
                          kBpsAvg: averageKBps, mtu: link.mtu)
             publish()
@@ -340,6 +424,22 @@ final class RxController: NSObject, ObservableObject, @unchecked Sendable {
         s.lastError = lastError
         s.lastWarning = lastWarning
         s.liveFile = recorder.meta
+        if let p = syncProgress {
+            switch p.phase {
+            case .idle: s.syncPhase = "閒置"
+            case .listing: s.syncPhase = "列出裝置檔案"
+            case let .reading(session, r, t):
+                s.syncPhase = "讀取第 \(session) 段"
+                s.syncFraction = t > 0 ? Double(r) / Double(t) : 0
+            case let .markers(session): s.syncPhase = "讀取第 \(session) 段的標記"
+            case let .deleting(session): s.syncPhase = "已存好，刪除裝置上的第 \(session) 段"
+            }
+            if p.phase != .idle, p.fileCount > 0 { s.syncFiles = "\(p.fileIndex) / \(p.fileCount)" }
+        }
+        s.syncCompleted = sync.completedCount
+        s.syncResumed = sync.resumedCount
+        s.syncCRCFailures = sync.crcFailures
+        s.syncLast = syncLast
         s.received = stats.received
         s.receivedFrames = stats.receivedFrames
         s.lost = stats.lost
@@ -397,6 +497,10 @@ final class RxController: NSObject, ObservableObject, @unchecked Sendable {
         case .setTime: "對時"
         case .getInfo: "讀取裝置資訊"
         case .getStatus: "讀取狀態"
+        case .listFiles: "列出檔案"
+        case .readFile: "讀檔"
+        case .deleteFile: "刪除裝置檔案"
+        case .getMarkers: "讀取標記"
         case .none: "未知指令"
         default: "\(op!)"
         }
@@ -440,7 +544,7 @@ extension RxController: DeviceLinkDelegate {
     func link(_ link: DeviceLink, didChangeState state: LinkState) {
         guard link === self.link else { return }
         logEvent("conn_state", detail: state.label)
-        if state == .ready { handshake() }
+        if state == .ready { handshake() } else { sync.linkDown() }
         publish()
     }
 
@@ -456,6 +560,15 @@ extension RxController: DeviceLinkDelegate {
             return
         }
         handleMessage(m)
+    }
+
+    func link(_ link: DeviceLink, didReceiveFile data: Data) {
+        guard link === self.link else { return }
+        guard let c = FileChunk.decode(data) else {
+            logEvent("bad_file_chunk", detail: "len=\(data.count)")
+            return
+        }
+        sync.handleChunk(c)
     }
 
     func link(_ link: DeviceLink, event: String, detail: String) {

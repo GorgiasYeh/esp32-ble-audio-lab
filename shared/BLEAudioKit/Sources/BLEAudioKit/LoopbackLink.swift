@@ -111,6 +111,14 @@ public final class LoopbackLink: DeviceLink, VirtualDeviceTransport {
         delegate?.link(self, didReceiveStatus: data.prefix(config.mtu - 3))
     }
 
+    public func sendFile(_ data: Data) -> Bool {
+        guard state == .ready else { return true }
+        delegate?.link(self, didReceiveFile: data.prefix(config.mtu - 3))
+        return true
+    }
+
+    public var maxNotifyLength: Int { config.mtu - 3 }
+
     public func devicePowerChanged(on: Bool) {
         if on { attemptConnect() }
         else { drop(reason: "device_off", next: wantConnected ? .waitingReconnect : .idle) }

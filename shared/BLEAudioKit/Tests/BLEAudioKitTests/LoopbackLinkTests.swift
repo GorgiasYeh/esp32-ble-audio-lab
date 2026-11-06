@@ -17,6 +17,10 @@ private final class Recorder: DeviceLinkDelegate {
         if let m = DeviceMessage.decode(data) { messages.append(m) }
     }
     func link(_ link: DeviceLink, event: String, detail: String) { events.append(event) }
+    var files: [FileChunk] = []
+    func link(_ link: DeviceLink, didReceiveFile data: Data) {
+        if let c = FileChunk.decode(data) { files.append(c) }
+    }
 
     var lastStatus: StatusSnapshot? {
         messages.reversed().lazy.compactMap { if case let .status(s) = $0 { s } else { nil } }.first

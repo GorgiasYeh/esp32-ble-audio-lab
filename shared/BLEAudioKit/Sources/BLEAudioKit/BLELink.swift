@@ -22,6 +22,7 @@ public final class BLELink: NSObject, DeviceLink {
     private var audioChar: CBCharacteristic?
     private var controlChar: CBCharacteristic?
     private var statusChar: CBCharacteristic?
+    private var fileChar: CBCharacteristic?
     private var wantConnected = false
 
     /// - Parameters:
@@ -161,6 +162,7 @@ extension BLELink: CBCentralManagerDelegate {
         audioChar = nil
         controlChar = nil
         statusChar = nil
+        fileChar = nil
         emit("disconnected", error?.localizedDescription ?? "")
         // 不會逾時的連線請求：裝置回來（含 App 在背景）時系統自動連上。
         if wantConnected { central.connect(peripheral) }
@@ -177,7 +179,8 @@ extension BLELink: CBPeripheralDelegate {
             return
         }
         peripheral.discoverCharacteristics(
-            [AudioProtocol.audioUUID, AudioProtocol.controlUUID, AudioProtocol.statusUUID], for: service)
+            [AudioProtocol.audioUUID, AudioProtocol.controlUUID, AudioProtocol.statusUUID, AudioProtocol.fileUUID],
+            for: service)
     }
 
     public func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService,
@@ -190,6 +193,7 @@ extension BLELink: CBPeripheralDelegate {
                 statusChar = c
                 peripheral.setNotifyValue(true, for: c)
                 peripheral.readValue(for: c)
+            case AudioProtocol.fileUUID: fileChar = c; peripheral.setNotifyValue(true, for: c)
             default: break
             }
         }
@@ -215,6 +219,7 @@ extension BLELink: CBPeripheralDelegate {
         switch characteristic.uuid {
         case AudioProtocol.audioUUID: delegate?.link(self, didReceiveAudio: data)
         case AudioProtocol.statusUUID: delegate?.link(self, didReceiveStatus: data)
+        case AudioProtocol.fileUUID: delegate?.link(self, didReceiveFile: data)
         default: break
         }
     }

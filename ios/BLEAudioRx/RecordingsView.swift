@@ -45,6 +45,7 @@ struct RecordingsView: View {
                 Text("第 \(m.session) 段・\(duration(m.duration))・\(ByteCountFormatter.string(fromByteCount: Int64(m.size), countStyle: .file))")
                     .font(.subheadline).foregroundStyle(.secondary)
                 HStack(spacing: 8) {
+                    if m.syncedFromDevice == true { Label("已從裝置同步", systemImage: "checkmark.seal.fill").foregroundStyle(.green) }
                     if !m.markers.isEmpty { Label("\(m.markers.count)", systemImage: "flag.fill") }
                     if m.lostFrames > 0 { Label("缺 \(m.lostFrames) frame", systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
                     if !m.complete { Text("未完整").foregroundStyle(.orange) }

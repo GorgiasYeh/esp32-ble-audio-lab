@@ -7,6 +7,14 @@ final class FakeTransport: VirtualDeviceTransport {
     var audio: [Data] = []
     var status: [Data] = []
     var power: [Bool] = []
+    var files: [Data] = []
+    var acceptingFiles = true
+    var maxNotifyLength = 244
+    func sendFile(_ data: Data) -> Bool {
+        guard acceptingFiles else { return false }
+        files.append(data)
+        return true
+    }
     func sendAudio(_ data: Data) -> Bool {
         guard accepting else { return false }
         audio.append(data)
@@ -98,12 +106,12 @@ final class VirtualDeviceTests: XCTestCase {
             control(d, .addMarker, req: 2)
             control(d, .startRecording, req: 3)
             control(d, .startRecording, req: 4)
-            control(d, .readFile(session: 1, offset: 0, length: 0), req: 5)
+            control(d, .readFile(session: 1, offset: 0, length: 0), req: 5) // 錄音中的段不能讀
             d.handleControl(Data([0x7F, 6]))
             d.handleControl(Data([0x04, 7, 1])) // setTime 參數不足
         }
         let r = t.responses
-        XCTAssertEqual(r.map(\.result), [.invalidState, .invalidState, .ok, .invalidState, .unsupported, .unknownOpcode, .badParam])
+        XCTAssertEqual(r.map(\.result), [.invalidState, .invalidState, .ok, .invalidState, .invalidState, .unknownOpcode, .badParam])
         XCTAssertEqual(r[5].rawOpcode, 0x7F)
         XCTAssertEqual(r.map(\.reqID), [1, 2, 3, 4, 5, 6, 7])
     }
