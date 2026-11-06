@@ -86,6 +86,12 @@
     - 關機時停止廣播並移除 service；故障注入「斷線」改用移除 service 0.5 秒來模擬。
     - `BLELink` 處理 Service Changed：失去 service 時回到探索並重新訂閱。
     - 已在 Mac 上驗證：按鍵、畫面輸出、關機／開機時的廣播與 service。iPhone 端的重新探索待實機驗證。麥克風來源（ADR 0005 選用）沒做。
+  - [x] F8 協定自我測試（2026-11-06，ADR 0007）。`ProtocolSelfTest` 放在共用套件，App 診斷頁一鍵執行，報告存成 Markdown 可分享。
+    - 22 項，依 `ble-gatt.md` 逐條驗：版本、狀態、對時、錯誤碼、錄音、標記、補傳、即時串流 seq 與速率、列檔、整檔與部分讀取（CRC、內容與即時串流逐 frame 相同）、刪除、notify 格式。
+    - 只動自己錄的約 3 秒測試段；裝置不在待機就不錄，相關項目標為略過。測試期間 App 的即時存檔、自動同步、補傳暫停。
+    - 結果：iOS 模擬器（虛擬裝置）22 / 22 通過，約 3.5 秒；`swift test` 68 個通過（含 `SelfTestTests`：全過、不動其他檔案、錄音中拒絕開始、MTU 不足會報錯）。
+    - 未測：透過 BLE 對 mac-sim、ESP32 執行。
+  - [ ] iPhone 實機：mac-sim 跑自我測試、Service Changed 重新探索、背景 / 鎖屏 / 通話（T4、T5）
   驗收：自我測試全數通過
 
 已定：

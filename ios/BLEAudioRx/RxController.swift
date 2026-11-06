@@ -34,6 +34,11 @@ struct RxSnapshot {
     // 故障注入（P4，只有虛擬裝置）
     var faultSupported = false
     var fault = VirtualDevice.Fault()
+    // 協定自我測試（F8）
+    var selfTestRunning = false
+    var selfTestChecks: [ProtocolSelfTest.Check] = []
+    var selfTestSummary: String?
+    var selfTestReport: URL?
     // 統計
     var received: UInt64 = 0
     var receivedFrames: UInt64 = 0
@@ -76,6 +81,11 @@ final class RxController: NSObject, ObservableObject, @unchecked Sendable {
     /// 即時串流的缺口補傳（F4）。
     private let resend = ResendClient()
     private var fault = VirtualDevice.Fault()
+    /// 執行中的自我測試：期間所有 notify 都交給它，App 平常的存檔 / 同步 / 補傳暫停（避免把測試錄音存下來或同步刪掉）。
+    private var selfTest: ProtocolSelfTest?
+    private var selfTestChecks: [ProtocolSelfTest.Check] = []
+    private var selfTestSummary: String?
+    private var selfTestReport: URL?
     private var lastAutoSync = Date.distantPast
     private var disconnects = 0
     private var device: StatusSnapshot?
@@ -212,6 +222,63 @@ final class RxController: NSObject, ObservableObject, @unchecked Sendable {
     }
 
     func syncNow() { queue.async { self.startSync(reason: "manual") } }
+
+    /// 協定自我測試（F8）：裝置要在待機、沒有在同步。會錄約 3 秒的測試段，驗完只刪除那一段。
+    func runSelfTest() {
+        queue.async {
+            guard self.selfTest == nil else { return }
+            guard self.link.state == .ready else { return self.blockSelfTest("未連線") }
+            guard self.device?.state != .recording else { return self.blockSelfTest("裝置錄音中，請先停止") }
+            guard self.sync.phase == .idle else { return self.blockSelfTest("正在同步，等同步完成再測") }
+            let link = self.link!
+            let q = self.queue
+            let t = ProtocolSelfTest(send: { data in link.sendControl(data) }, mtu: { q.sync { link.mtu } })
+            t.deviceName = link.deviceName
+            t.onCheck = { [weak self] c in
+                q.async {
+                    self?.selfTestChecks.append(c)
+                    self?.logEvent("selftest", detail: "\(c.id) \(c.outcome.rawValue) \(c.title)：\(c.detail)")
+                    self?.publish()
+                }
+            }
+            self.selfTest = t
+            self.selfTestChecks = []
+            self.selfTestSummary = nil
+            self.selfTestReport = nil
+            self.resend.linkDown()
+            self.logEvent("selftest_start", detail: "link=\(link.kind.rawValue)")
+            self.publish()
+            Task {
+                let report = await t.run()
+                q.async { self.finishSelfTest(report) }
+            }
+        }
+    }
+
+    private func blockSelfTest(_ why: String) {
+        selfTestSummary = "無法開始：\(why)"
+        publish()
+    }
+
+    private func finishSelfTest(_ r: ProtocolSelfTest.Report) {
+        selfTest = nil
+        selfTestSummary = r.allPassed ? "全數通過（\(r.passed) 項）" : "通過 \(r.passed)、失敗 \(r.failed)、略過 \(r.skipped)"
+        let dir = StatsLogger.directory.deletingLastPathComponent().appendingPathComponent("selftest")
+        let f = DateFormatter()
+        f.dateFormat = "yyyyMMdd-HHmmss"
+        let url = dir.appendingPathComponent("selftest-\(f.string(from: r.startedAt)).md")
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try r.markdown.write(to: url, atomically: true, encoding: .utf8)
+            selfTestReport = url
+        } catch {
+            logEvent("selftest_save_failed", detail: "\(error)")
+        }
+        logEvent("selftest_done", detail: selfTestSummary ?? "")
+        // 測試期間沒處理的狀態：重新讀一次，讓畫面與自動同步回到正軌。
+        if link.state == .ready { send(.getStatus) }
+        publish()
+    }
 
     /// 故障注入（setFault，只有虛擬裝置支援）。裝置記住設定；重連後仍有效。
     func setFault(_ f: VirtualDevice.Fault) {
@@ -359,7 +426,7 @@ final class RxController: NSObject, ObservableObject, @unchecked Sendable {
     /// 連上後收到狀態、或狀態顯示還有未同步檔案時自動同步（device-ux.md：連上就同步，錄音中也可以）。
     /// 失敗時不要每個狀態封包都重來：至少隔 15 秒。
     private func autoSyncIfNeeded() {
-        guard let d = device, d.unsyncedFiles > 0, link.state == .ready, sync.phase == .idle,
+        guard selfTest == nil, let d = device, d.unsyncedFiles > 0, link.state == .ready, sync.phase == .idle,
               Date().timeIntervalSince(lastAutoSync) >= 15 else { return }
         startSync(reason: "unsynced=\(d.unsyncedFiles)")
     }
@@ -428,7 +495,7 @@ final class RxController: NSObject, ObservableObject, @unchecked Sendable {
             }
             recorder.periodicSave()
             sync.tick(now: now)
-            resend.poll(recorder.assembler, now: now)
+            if selfTest == nil { resend.poll(recorder.assembler, now: now) }
             autoSyncIfNeeded()
             logger.write(event: "stat", context: context, stats: stats, kBps1s: kBps1s,
                          kBpsAvg: averageKBps, mtu: link.mtu)
@@ -481,6 +548,10 @@ final class RxController: NSObject, ObservableObject, @unchecked Sendable {
         s.recoveredFrames = stats.recovered
         s.faultSupported = (deviceInfo?.capabilities ?? 0) & ProtocolV2.Capabilities.faultInjection != 0
         s.fault = fault
+        s.selfTestRunning = selfTest != nil
+        s.selfTestChecks = selfTestChecks
+        s.selfTestSummary = selfTestSummary
+        s.selfTestReport = selfTestReport
         s.received = stats.received
         s.receivedFrames = stats.receivedFrames
         s.lost = stats.lost
@@ -592,11 +663,17 @@ extension RxController: DeviceLinkDelegate {
 
     func link(_ link: DeviceLink, didReceiveAudio data: Data) {
         guard link === self.link else { return }
+        if let t = selfTest { t.receiveAudio(data); return }
         handleAudio(data)
     }
 
     func link(_ link: DeviceLink, didReceiveStatus data: Data) {
         guard link === self.link else { return }
+        if let t = selfTest {
+            t.receiveStatus(data)
+            if case let .status(s)? = DeviceMessage.decode(data) { device = s; publish() } // 只更新畫面
+            return
+        }
         guard let m = DeviceMessage.decode(data) else {
             logEvent("bad_status", detail: data.map { String(format: "%02X", $0) }.joined(separator: " "))
             return
@@ -606,6 +683,7 @@ extension RxController: DeviceLinkDelegate {
 
     func link(_ link: DeviceLink, didReceiveFile data: Data) {
         guard link === self.link else { return }
+        if let t = selfTest { t.receiveFile(data); return }
         guard let c = FileChunk.decode(data) else {
             logEvent("bad_file_chunk", detail: "len=\(data.count)")
             return

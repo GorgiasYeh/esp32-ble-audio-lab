@@ -229,7 +229,7 @@ UUID 以 `uuidgen` 產生（2026-11-06）。
 | F5 檔案傳輸 | listFiles、readFile、File 分塊、CRC32、deleteFile |
 | F6 裝置狀態 | status 快照、warning、setTime、getInfo |
 | F7 故障注入 | setFault（只有虛擬裝置） |
-| F8 協定自我測試 | 本文所有訊息 + 位元組範例 |
+| F8 協定自我測試 | 本文所有訊息 + 位元組範例；實作為 `ProtocolSelfTest`（22 項，ADR 0007）。改動本文時要一併更新 |
 | F9 裝置端 UI | addMarker / marker 事件、status 的 source |
 
 ## 待確認

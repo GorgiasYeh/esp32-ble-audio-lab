@@ -11,6 +11,7 @@ mac-sim、iOS App 與單元測試共用的 Swift 套件。架構見 `docs/decisi
 | `BAF.swift` | `.baf` 錄音檔讀寫；`BAFWriter` 以 seq 對齊、缺的 frame 寫 len = 0 |
 | `Resend.swift` | `FrameAssembler`（frame 依 seq 放回原位）與 `ResendClient`（缺口補傳，F4，ADR 0006） |
 | `FileSyncClient.swift` | 裝置 → App 檔案同步：列檔、續傳、缺塊立刻重讀、CRC、確認後刪除（F5） |
+| `SelfTest.swift` | `ProtocolSelfTest`：依 ble-gatt.md 逐條驗收連線中的裝置（22 項，F8，ADR 0007）；與傳輸無關，App 與 `SelfTestTests` 共用 |
 | `DeviceUI.swift` | 裝置畫面 / LED 模型與電子紙刷新策略（device-ux.md） |
 | `DeviceLink.swift` | App 對裝置的介面與連線狀態 |
 | `BLELink.swift` | CoreBluetooth central 實作（重連、狀態還原） |

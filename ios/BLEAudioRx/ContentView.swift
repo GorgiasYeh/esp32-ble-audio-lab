@@ -191,6 +191,28 @@ private struct DiagnosticsTab: View {
                     Row("吞吐量（1 秒）", String(format: "%.2f KB/s", s.kBps1s))
                     Row("吞吐量（平均）", String(format: "%.2f KB/s", s.kBpsAvg))
                 }
+                Section("協定自我測試（F8）") {
+                    Button(s.selfTestRunning ? "測試中…" : "執行自我測試（約 6 秒）") { rx.runSelfTest() }
+                        .disabled(!s.linkReady || s.selfTestRunning)
+                    if let sum = s.selfTestSummary {
+                        let ok = s.selfTestChecks.allSatisfy { $0.outcome == .pass } && !s.selfTestChecks.isEmpty
+                        Text(sum).font(.headline).foregroundStyle(ok ? .green : .red)
+                    }
+                    ForEach(s.selfTestChecks) { c in
+                        HStack(alignment: .top) {
+                            Image(systemName: c.outcome == .pass ? "checkmark.circle.fill"
+                                : c.outcome == .fail ? "xmark.circle.fill" : "minus.circle")
+                                .foregroundStyle(c.outcome == .pass ? .green : c.outcome == .fail ? .red : .secondary)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("\(c.id). \(c.title)").font(.callout)
+                                Text(c.detail).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    if let url = s.selfTestReport { ShareLink("分享測試報告", item: url) }
+                    Text("依 ble-gatt.md 逐條驗收目前連線的裝置（虛擬裝置、mac-sim 或 ESP32）。裝置要在待機；會錄約 3 秒的測試段，驗完只刪除那一段，其他檔案不動。板子到貨後先跑這個。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 Section("系統") {
                     Toggle("前景時保持螢幕常亮", isOn: $keepScreenOn)
                     Row("App 狀態", s.appState)
