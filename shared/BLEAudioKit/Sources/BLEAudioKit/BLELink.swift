@@ -183,6 +183,20 @@ extension BLELink: CBPeripheralDelegate {
             for: service)
     }
 
+    /// 裝置移除或改了 GATT service（Service Changed）：例如 mac-sim 關機／故障注入斷線時移除 service。
+    /// 失去 characteristic 就回到 discovering，並重新探索；service 加回來時系統會再通知一次。
+    public func peripheral(_ peripheral: CBPeripheral, didModifyServices invalidatedServices: [CBService]) {
+        if invalidatedServices.contains(where: { $0.uuid == AudioProtocol.serviceUUID }) {
+            audioChar = nil
+            controlChar = nil
+            statusChar = nil
+            fileChar = nil
+            emit("service_invalidated")
+            refreshState()
+        }
+        if audioChar == nil { peripheral.discoverServices([AudioProtocol.serviceUUID]) }
+    }
+
     public func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService,
                            error: Error?) {
         for c in service.characteristics ?? [] {

@@ -14,6 +14,7 @@ final class Simulator: NSObject, CBPeripheralManagerDelegate, VirtualDeviceTrans
     private var statusChar: CBMutableCharacteristic!
     private var fileChar: CBMutableCharacteristic!
     private var subscribers: [UUID: CBCentral] = [:]
+    private var servicePublished = false
     private var statsTimer: DispatchSourceTimer?
 
     private let autostart: Bool
@@ -38,6 +39,8 @@ final class Simulator: NSObject, CBPeripheralManagerDelegate, VirtualDeviceTrans
         super.init()
         device.transport = self
         device.onLog = { log($0) }
+        device.onUIChange = { ui, refresh in log("🖥  \(Self.describe(ui))（\(refresh == .full ? "全刷" : "局刷")）") }
+        device.onFlash = { f in log(f == .ack ? "💡 LED 快閃 3 下（收到長按）" : "💡 畫面反相（標記）") }
         log("音訊來源：\(device.sourceName)")
         manager = CBPeripheralManager(delegate: self, queue: queue)
         startStatsPrinter()
@@ -46,11 +49,12 @@ final class Simulator: NSObject, CBPeripheralManagerDelegate, VirtualDeviceTrans
     // MARK: - VirtualDeviceTransport
 
     func sendAudio(_ data: Data) -> Bool {
-        manager.updateValue(data, for: audioChar, onSubscribedCentrals: nil)
+        guard servicePublished else { return true }
+        return manager.updateValue(data, for: audioChar, onSubscribedCentrals: nil)
     }
 
     func sendFile(_ data: Data) -> Bool {
-        guard fileChar != nil else { return true }
+        guard fileChar != nil, servicePublished else { return true }
         return manager.updateValue(data, for: fileChar, onSubscribedCentrals: nil)
     }
 
@@ -60,8 +64,33 @@ final class Simulator: NSObject, CBPeripheralManagerDelegate, VirtualDeviceTrans
     }
 
     func sendStatus(_ data: Data) {
-        guard statusChar != nil else { return }
+        guard statusChar != nil, servicePublished else { return }
         _ = manager.updateValue(data, for: statusChar, onSubscribedCentrals: nil)
+    }
+
+    /// 關機：停止廣播並移除 GATT service（周邊端無法主動中斷 central，改由 Service Changed 讓 App 失去服務）。
+    func devicePowerChanged(on: Bool) {
+        if on { publishServices() } else { unpublish(reason: "關機") }
+    }
+
+    /// 故障注入的「斷線」：移除 service 約 0.5 秒後再加回，App 會失去訂閱並重新探索（ADR 0006）。
+    func dropConnection(reason: String) {
+        unpublish(reason: "故障注入")
+        queue.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            guard let self, self.device.poweredOn, !self.servicePublished else { return }
+            self.publishServices()
+        }
+    }
+
+    private func unpublish(reason: String) {
+        guard servicePublished else { return }
+        servicePublished = false
+        manager.stopAdvertising()
+        manager.removeAllServices()
+        let had = !subscribers.isEmpty
+        subscribers.removeAll()
+        if had { device.subscriberCountChanged(0) }
+        log("移除 service、停止廣播（\(reason)）")
     }
 
     // MARK: - Setup
@@ -69,10 +98,17 @@ final class Simulator: NSObject, CBPeripheralManagerDelegate, VirtualDeviceTrans
     func peripheralManagerDidUpdateState(_ peripheral: CBPeripheralManager) {
         log("藍牙狀態：\(peripheral.state.name)")
         guard peripheral.state == .poweredOn else {
+            servicePublished = false
             subscribers.removeAll()
             device.subscriberCountChanged(0)
             return
         }
+        if device.poweredOn { publishServices() }
+    }
+
+    private func publishServices() {
+        guard manager.state == .poweredOn else { return }
+        let peripheral = manager!
         audioChar = CBMutableCharacteristic(
             type: AudioProtocol.audioUUID, properties: [.notify], value: nil, permissions: [])
         controlChar = CBMutableCharacteristic(
@@ -88,6 +124,7 @@ final class Simulator: NSObject, CBPeripheralManagerDelegate, VirtualDeviceTrans
         service.characteristics = [audioChar, controlChar, statusChar, fileChar]
         peripheral.removeAllServices()
         peripheral.add(service)
+        servicePublished = true
     }
 
     func peripheralManager(_ peripheral: CBPeripheralManager, didAdd service: CBService, error: Error?) {
@@ -121,6 +158,7 @@ final class Simulator: NSObject, CBPeripheralManagerDelegate, VirtualDeviceTrans
     func peripheralManager(_ peripheral: CBPeripheralManager, central: CBCentral,
                            didUnsubscribeFrom characteristic: CBCharacteristic) {
         guard characteristic.uuid == AudioProtocol.audioUUID else { return }
+        guard subscribers[central.identifier] != nil else { return }
         subscribers[central.identifier] = nil
         log("central \(central.identifier.uuidString.prefix(8)) 取消訂閱 Audio")
         device.subscriberCountChanged(subscribers.count)
@@ -156,6 +194,55 @@ final class Simulator: NSObject, CBPeripheralManagerDelegate, VirtualDeviceTrans
         }
         request.value = value.subdata(in: request.offset ..< value.count)
         peripheral.respond(to: request, withResult: .success)
+    }
+
+    // MARK: - 鍵盤操作（模擬實體按鍵與觸控，device-ux.md「按鍵對應」）
+
+    /// 一個按鍵 = 一個動作。由 main.swift 從 stdin 讀入（run.sh 把終端機按鍵轉過來）。
+    func handleKey(_ key: Character) {
+        queue.async { [self] in
+            switch key {
+            case "p": log("⌨️  PWR 短按"); device.shortPress()
+            case "l": log("⌨️  PWR 長按"); device.longPress()
+            case "t": log("⌨️  觸控螢幕"); device.touch()
+            case "s": printStatus()
+            case "h", "?": Self.printHelp()
+            default: break
+            }
+        }
+    }
+
+    static func printHelp() {
+        log("按鍵：p = PWR 短按（開始錄音 / 開機）、l = PWR 長按（停止錄音 / 關機）、t = 觸控（標記 / 資訊頁）、s = 狀態、h = 說明")
+    }
+
+    private func printStatus() {
+        let d = device
+        let f = d.fault
+        log("狀態：\(Self.describe(d.ui))；未同步 \(d.storedRecordings.count) 段；訂閱 \(subscribers.count)；" +
+            "傳檔 \(d.fileBytesSent) bytes、補傳 \(d.resendFramesSent) frame；" +
+            "故障注入 掉包 \(f.dropPermille)‰ / 斷線 \(f.disconnectAfterMs) ms（移除 service 模擬）/ 降速 \(f.throttlePercent)%（已丟 \(d.faultDrops)）")
+    }
+
+    /// 電子紙畫面與 LED 的文字版（同 iOS 模擬器的虛擬電子紙）。
+    static func describe(_ ui: DeviceUI) -> String {
+        let screen: String
+        switch ui.screen {
+        case let .idle(unsynced): screen = unsynced > 0 ? "待機・\(unsynced) 段未同步" : "待機"
+        case let .info(battery, free, fw, name): screen = "資訊 \(name) \(fw)・電量 \(battery)%・可錄 \(free / 60)h\(free % 60)m"
+        case let .recording(minutes, markers, offline):
+            screen = "● 錄音中 \(minutes) 分・標記 \(markers)\(offline ? "・離線（照錄）" : "")"
+        case let .syncing(percent, unsynced): screen = "同步中 \(percent)%・剩 \(unsynced) 段"
+        case let .off(unsynced, _, _): screen = "關機" + (unsynced > 0 ? "・\(unsynced) 段未同步" : "")
+        }
+        let led: String
+        switch ui.led {
+        case .off: led = "滅"
+        case .on: led = "亮"
+        case .slowBlink: led = "慢閃"
+        case .syncPulse: led = "每 3 秒閃"
+        }
+        return "[\(screen)] BLE \(ui.connected ? "✓" : "✗") LED \(led)"
     }
 
     // MARK: - Console

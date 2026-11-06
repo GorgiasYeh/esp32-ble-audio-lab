@@ -38,5 +38,5 @@ P3 的 `FileSyncClient` 遇到不連續的分塊就丟掉，等 3 秒逾時再�
 
 ## 影響
 - `ble-gatt.md` 修改：`busy` 不再用於 `readFile` / `resend`；補充「取代」語意與 App 的補傳規則。韌體要照這個行為實作。
-- mac-sim 透過 CoreBluetooth 無法主動中斷 central，所以斷線故障在 mac-sim 上無效（記錄在 log）；掉包與降速照常有效。
+- mac-sim 透過 CoreBluetooth 無法主動中斷 central。改為移除 GATT service 0.5 秒再加回，用來模擬斷線；裝置關機時也移除 service 並停止廣播。App 的 `BLELink` 收到 `didModifyServices` 後，回到探索並重新訂閱。這是「邏輯斷線」，BLE 連線本身還在，待 iPhone 實機驗證。掉包與降速照常有效。
 - 端到端測試（`FaultEndToEndTests`）的設定是 10% 掉包、每約 0.4 秒斷線一次，錄 3 秒。結果：即時串流加補傳得到的 frame 與裝置上完全相同，讀回的檔案也逐 byte 相同。

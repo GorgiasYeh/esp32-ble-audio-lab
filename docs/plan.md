@@ -80,6 +80,12 @@
   - 協定修改：新的 `readFile` / `resend` 取代進行中的同類請求（不再回 `busy`）。
   - 未測：BLE 路徑（mac-sim 上斷線故障無效）；降速只在單元測試驗過。
 - [ ] **P5 實機與自我測試**：F8；mac-sim 換新架構；iPhone 重跑背景 / 鎖屏 / 通話（含 E0.5 延後的 T4、T5）
+  - [x] mac-sim 換新架構（2026-11-06）。P0 起已是 `VirtualDevice` + CBPeripheralManager 轉接，協定 v0.2、傳檔、補傳都跟著共用套件。這次補上：
+    - 終端機按鍵操作：`p` / `l` / `t` 分別是 PWR 短按、PWR 長按、觸控。
+    - 電子紙畫面與 LED 的文字輸出。
+    - 關機時停止廣播並移除 service；故障注入「斷線」改用移除 service 0.5 秒來模擬。
+    - `BLELink` 處理 Service Changed：失去 service 時回到探索並重新訂閱。
+    - 已在 Mac 上驗證：按鍵、畫面輸出、關機／開機時的廣播與 service。iPhone 端的重新探索待實機驗證。麥克風來源（ADR 0005 選用）沒做。
   驗收：自我測試全數通過
 
 已定：

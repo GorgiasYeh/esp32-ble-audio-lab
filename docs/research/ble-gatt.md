@@ -194,7 +194,7 @@ UUID 以 `uuidgen` 產生（2026-11-06）。
 ## 故障注入（只有虛擬裝置，ADR 0006）
 `getInfo` 的 `capabilities` bit0 = 1 時才支援 `setFault`；韌體一律回 `unsupported`。設定存在裝置上，重連後仍然有效。
 - `drop_permille`：Audio 與 File 的 notify，每千個丟幾個。裝置以為已送出，seq 照常往前。Status 不丟，指令與回應保持可靠。
-- `disconnect_after_ms`：每次連上後，經過設定值的 0.5–1.5 倍時間就主動斷線，之後由傳輸層自動重連。mac-sim 無法主動中斷 central，這一項無效。
+- `disconnect_after_ms`：每次連上後，經過設定值的 0.5–1.5 倍時間就主動斷線，之後由傳輸層自動重連。mac-sim 無法主動中斷 central，改為移除 GATT service 0.5 秒（App 收到 Service Changed 後重新探索）。
 - `throttle_percent`：每次送出有 N% 的機率遇到「傳送佇列滿」，走背壓流程，不跳號。
 - 送出順序：即時音訊 > 補傳 > 檔案分塊。
 
