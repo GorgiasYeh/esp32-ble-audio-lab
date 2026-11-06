@@ -1,7 +1,8 @@
+import BLEAudioKit
 import SwiftUI
 
 struct ContentView: View {
-    @EnvironmentObject var ble: BLEManager
+    @EnvironmentObject var ble: RxController
     /// App 在前景時不讓 iPhone 自動鎖定（T1 前景測試用；不影響手機設定，App 離開前景就失效）。
     @AppStorage("keepScreenOn") private var keepScreenOn = true
 
@@ -10,6 +11,14 @@ struct ContentView: View {
         NavigationStack {
             List {
                 Section("連線") {
+                    Picker("裝置來源", selection: Binding(
+                        get: { s.linkKind },
+                        set: { ble.switchLink(to: $0) }
+                    )) {
+                        Text("虛擬裝置").tag(LinkKind.virtual)
+                        Text("BLE").tag(LinkKind.ble)
+                    }
+                    .pickerStyle(.segmented)
                     row("狀態", s.connection)
                     row("裝置", s.peripheralName.isEmpty ? "—" : s.peripheralName)
                     row("MTU", s.mtu > 0 ? "\(s.mtu)" : "—")

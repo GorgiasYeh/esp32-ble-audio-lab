@@ -9,9 +9,13 @@ let infoPlist = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
 let package = Package(
     name: "MacSim",
     platforms: [.macOS(.v13)],
+    dependencies: [
+        .package(path: "../shared/BLEAudioKit"),
+    ],
     targets: [
         .executableTarget(
             name: "MacSim",
+            dependencies: [.product(name: "BLEAudioKit", package: "BLEAudioKit")],
             path: "Sources/MacSim",
             linkerSettings: [
                 .unsafeFlags(["-Xlinker", "-sectcreate", "-Xlinker", "__TEXT",

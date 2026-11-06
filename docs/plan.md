@@ -53,8 +53,9 @@
 | F9 | 裝置端 UI（實體按鍵、觸控標記、電子紙畫面模型、模擬器內虛擬電子紙） | P2 |
 
 階段：
-- [ ] **P0 地基**：Protocol / 統計抽成共用 Swift 套件；定義 `DeviceLink`；`VirtualDevice` + `LoopbackLink`；現有 App 改用新架構
+- [x] **P0 地基**：Protocol / 統計抽成共用 Swift 套件；定義 `DeviceLink`；`VirtualDevice` + `LoopbackLink`；現有 App 改用新架構
   驗收：iOS 模擬器內連上虛擬裝置收到假封包；`swift test` 通過
+  結果：2026-11-06 通過。`shared/BLEAudioKit` 15 個測試通過；iPhone 17 模擬器連虛擬裝置 MTU 247、356 包 0 遺失、3.50 KB/s；mac-sim 改用 VirtualDevice 後 iPhone 可連（MTU 515）。BLE 路徑實機回歸待 iPhone 連上時補測。
 - [ ] **畫面討論**：定案 `docs/research/device-ux.md` 的畫面、按鍵對應、刷新策略（P2 前完成）
 - [ ] **P1 協定 v0.2**：指令 / 回應 / 錯誤碼 / session 與檔案模型 / 裝置主動事件 / 標記事件，寫進 `ble-gatt.md`
   驗收：規格可作為韌體合約，涵蓋 F1–F9 所需訊息

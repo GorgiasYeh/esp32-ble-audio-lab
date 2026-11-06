@@ -1,3 +1,4 @@
+import BLEAudioKit
 import Foundation
 
 /// 把統計寫成 CSV 到 App 的 Documents/logs/。可從「檔案」App 或 Finder（iPhone › 檔案）取出。

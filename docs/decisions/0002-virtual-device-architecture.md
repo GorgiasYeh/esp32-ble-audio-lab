@@ -1,7 +1,7 @@
 # 0002 虛擬裝置與傳輸層抽象架構
 
 - 日期：2026-11-06
-- 狀態：提議（P0 完成後改為「採用」）
+- 狀態：採用（2026-11-06 P0 完成：`shared/BLEAudioKit`，15 個單元測試通過；iOS 模擬器連虛擬裝置收包 0 遺失）
 
 ## 背景
 板子尚未到貨，但想先把錄音控制、即時串流、檔案傳輸、補傳等功能在 App 端做完並可測試。
@@ -15,7 +15,7 @@ E0.5 的 mac-sim 與 iOS App 共用 `Protocol.swift`，但裝置邏輯寫死在 
 
 ## 決定
 採用選項 3：
-- 新增共用 Swift 套件（暫名 `BLEAudioKit`），內含：協定編解碼、統計、`DeviceLink` 介面、`VirtualDevice`（狀態機、模擬儲存、串流、畫面模型）、`LoopbackLink`。
+- 新增共用 Swift 套件 `shared/BLEAudioKit`，內含：協定編解碼、統計、`DeviceLink` 介面、`VirtualDevice`（狀態機、模擬儲存、串流、畫面模型）、`LoopbackLink`。
 - `DeviceLink`：App 對裝置的唯一介面（送指令、收音訊 / 狀態 / 檔案資料、連線事件）。實作有：
   - `LoopbackLink`：記憶體內直連 `VirtualDevice`，給 iOS 模擬器與單元測試。
   - `BLELink`：CoreBluetooth central，給 iPhone 實機連 mac-sim 或 ESP32。
@@ -25,5 +25,6 @@ E0.5 的 mac-sim 與 iOS App 共用 `Protocol.swift`，但裝置邏輯寫死在 
 ## 影響
 - App 大部分功能可在 iOS 模擬器與 `swift test` 開發、測試，不依賴實機。
 - 協定規格成為 App、mac-sim、韌體三方的合約，任何改動要先改 `ble-gatt.md`。
-- 需要把現有 `mac-sim/Sources/MacSim/Protocol.swift` 與 `ios/BLEAudioRx/StatsTracker.swift` 搬進套件（P0）。
+- 原 `mac-sim/Sources/MacSim/Protocol.swift` 與 `ios/BLEAudioRx/StatsTracker.swift` 已搬進套件；iOS 的 `BLEManager` 拆成套件內的 `BLELink` 與 App 的 `RxController`。
+- `VirtualDevice` 目前只有 E0.5 的串流行為；畫面模型、錄音狀態機、儲存等在 P2 之後加入。
 - `VirtualDevice` 的行為不等於真實硬體（無線干擾、時序、耗電），背景 / 通話等情境仍需在實機重測（P5）。

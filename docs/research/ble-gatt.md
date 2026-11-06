@@ -17,7 +17,7 @@
 | Control | `3ED2127A-8539-4300-94F5-2D99FCF1B173` | Write, Write Without Response | 開始 / 停止 / 要求補傳 |
 | Status | `9AAA06BA-BAC7-4399-B21A-FE46726B4825` | Read, Notify | 錄音狀態、已送封包數（之後加電量、SD 積壓量） |
 
-UUID 以 `uuidgen` 產生（2026-11-06）。程式端的單一來源是 `mac-sim/Sources/MacSim/Protocol.swift`（iOS 專案引用同一份檔案）。
+UUID 以 `uuidgen` 產生（2026-11-06）。程式端的單一來源是 `shared/BLEAudioKit/Sources/BLEAudioKit/Protocol.swift`（mac-sim、iOS App、測試共用）。
 
 ## Audio 封包格式
 Header 固定 10 bytes，後接 payload。

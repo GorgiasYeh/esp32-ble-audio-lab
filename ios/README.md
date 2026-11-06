@@ -7,10 +7,12 @@ SwiftUI iPhone App（iOS 17+）：掃描 → 連線 → 訂閱 Audio Notify → 
 2. Target **BLEAudioRx › Signing & Capabilities** 選你的 Team（免費 Apple ID 也可以）。若 bundle id `lab.esp32bleaudio.rx` 被佔用就改一個。
 3. 接上 iPhone，選裝置，Run。第一次要在 iPhone「設定 › 一般 › VPN 與裝置管理」信任開發者，並允許藍牙權限。
 
-模擬器沒有藍牙，只能確認可編譯：
+## 在 iOS 模擬器測試
+模擬器沒有藍牙，App 會預設用**虛擬裝置**（記憶體內的 `VirtualDevice`，行為與 mac-sim 相同）。畫面最上方「裝置來源」可切換虛擬裝置 / BLE，選擇會記住。
 ```sh
-xcodebuild -project BLEAudioRx.xcodeproj -scheme BLEAudioRx -destination 'generic/platform=iOS Simulator' build
+xcodebuild -project BLEAudioRx.xcodeproj -scheme BLEAudioRx -destination 'platform=iOS Simulator,name=iPhone 17' build
 ```
+共用套件的單元測試：`cd ../shared/BLEAudioKit && swift test`
 
 ## 設定
 - `UIBackgroundModes = bluetooth-central`；**沒有**使用 AVAudioSession，也沒有 audio 背景模式。
@@ -36,8 +38,7 @@ xcodebuild -project BLEAudioRx.xcodeproj -scheme BLEAudioRx -destination 'generi
 ## 檔案
 | 檔案 | 內容 |
 |---|---|
-| `BLEAudioRx/BLEManager.swift` | CoreBluetooth central、重連、狀態還原、通話/前後景事件 |
-| `BLEAudioRx/StatsTracker.swift` | seq 缺口 / 重複 / 亂序統計 |
+| `BLEAudioRx/RxController.swift` | 透過 `DeviceLink` 收包、統計、寫 log、通話/前後景事件、切換裝置來源 |
 | `BLEAudioRx/StatsLogger.swift` | CSV log |
 | `BLEAudioRx/ContentView.swift` | 畫面 |
-| `../mac-sim/Sources/MacSim/Protocol.swift` | 協定（與 mac-sim 共用） |
+| `../shared/BLEAudioKit` | 共用套件：協定、統計、`DeviceLink`、`BLELink`、`LoopbackLink`、`VirtualDevice` |
