@@ -105,9 +105,24 @@ P2 前的待決事項已全部定案。
 **驗收**：P0–P5 全部通過。
 **結果**：
 
+## E0.7 韌體先寫、先編譯（不需要板子）
+目標：到貨當天只剩燒錄和硬體量測。架構與結果見 `docs/decisions/0008-firmware-before-board.md`。
+- [x] C 版協定層 `firmware/components/bap_proto`：與 Swift 產生的 `vectors.txt` 逐 byte 比對（57 組 + 16 個解碼判定）
+- [x] C 版裝置邏輯 `firmware/components/bap_device` + host 模擬器 `firmware/host_sim`：Swift 的協定自我測試 22 / 22 通過；斷電恢復、補傳測試通過
+- [x] 正式韌體 `firmware/ble_audio`：NimBLE GATT、ES8311 + Opus（`esp_audio_codec`）、SD 卡、PWR 鍵 / 觸控 / LED，esp32s3 編譯成功
+- [x] E1 用的官方出廠程式：`scripts/prepare-e1.sh` 準備，編譯成功
+
+**驗收**：`firmware/host_sim/run-tests.sh` 全過；`ble_audio` 與 `e1_factory` 編譯成功。
+**結果**：2026-11-07 通過。
+- `swift test` 73 個通過（新增 `GoldenVectorTests` 2 個、`CFirmwareSelfTests` 3 個）。
+- `ble_audio` 大小 859 KB（4 MB 分割區的 20%）、DIRAM 33%；其中 Opus 約 139 KB。
+- 自我測試在燒錄前就抓到 C 版的兩個 bug：路徑截斷、斷電時緩衝區沒寫出。
+- 等板子：電子紙繪圖、觸控座標、LED 極性、電量、RTC、麥克風聲道與增益、Opus CPU 佔用、BLE 實際參數。
+
 ## E1 板子上電
 - [ ] 確認板子型號與晶片（N8R8）
-- [ ] 燒官方範例：電子紙顯示、觸控座標、按鈕、SD 卡讀寫
+- [ ] 燒官方範例：電子紙顯示、觸控座標、按鈕、SD 卡讀寫（`scripts/prepare-e1.sh` 準備 `firmware/e1_factory`）
+- [ ] 燒 `firmware/ble_audio`，App 執行協定自我測試 22 項全過
 
 **驗收**：四項功能都正常。
 **結果**：

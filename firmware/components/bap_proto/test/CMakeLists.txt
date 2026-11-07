@@ -1,0 +1,11 @@
+# Mac / Linux 上的 host 測試：cmake -S test -B build-host && cmake --build build-host && ctest --test-dir build-host
+cmake_minimum_required(VERSION 3.16)
+project(bap_proto_host_test C)
+set(CMAKE_C_STANDARD 99)
+add_compile_options(-Wall -Wextra -Werror)
+add_subdirectory(.. bap_proto)
+add_executable(test_bap_proto test_bap_proto.c)
+target_link_libraries(test_bap_proto bap_proto)
+target_compile_definitions(test_bap_proto PRIVATE VECTORS_PATH="${CMAKE_CURRENT_SOURCE_DIR}/vectors.txt")
+enable_testing()
+add_test(NAME bap_proto COMMAND test_bap_proto)

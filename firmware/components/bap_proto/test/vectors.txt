@@ -1,0 +1,78 @@
+# 協定 v0.2 位元組範例（由 shared/BLEAudioKit/Tests/BLEAudioKitTests/GoldenVectorTests.swift 產生，勿手改）
+# 更新：UPDATE_VECTORS=1 swift test --filter GoldenVectorTests
+# 格式：<名稱> = <hex>；解碼判定：<名稱> = <輸入 hex> -> <結果>
+
+cmd.getInfo = 00 01
+cmd.startRecording = 01 07
+cmd.stopRecording = 02 08
+cmd.getStatus = 03 02
+cmd.setTime = 04 04 04 03 02 01 E0 01
+cmd.setTime.negativeTz = 04 05 F4 80 ED 6A D4 FE
+cmd.addMarker = 05 03
+cmd.resend = 10 09 05 00 00 00 64 00 00 00 95 00 00 00
+cmd.listFiles = 20 0A 02 00
+cmd.readFile = 21 01 03 00 00 00 00 02 00 00 00 10 00 00
+cmd.deleteFile = 22 0B 03 00 00 00
+cmd.getMarkers = 23 0C 03 00 00 00 2B 00
+cmd.setFault = 30 0D 64 00 10 27 00 00 19
+resp.getInfo = 02 00 00 00 00 02 00 00 0B 65 73 70 33 32 2D 30 2E 31 2E 30
+resp.getInfo.capFault = 02 00 01 00 00 02 01 00 0B 76 69 72 74 75 61 6C 2D 30 2E 32
+resp.startRecording = 02 01 07 00 03 00 00 00
+resp.stopRecording = 02 02 08 00 03 00 00 00
+resp.getStatus = 02 03 02 00 00 05 00 00 00 00 00 00 00 00 00 00 64 FF FF 00 00 00
+resp.setTime = 02 04 04 00
+resp.addMarker.invalidState = 02 05 03 03
+resp.readFile = 02 21 01 00 00 10 00 00
+resp.readFile.invalidState = 02 21 08 03
+resp.readFile.notFound = 02 21 09 04
+resp.listFiles = 02 20 0A 00 03 00 01 00 02 03 00 00 00 00 21 43 65 B8 0B 00 00 30 BF 02 00 26 39 F4 CB 02 00 00 04 00 00 00 00 00 00 00 33 00 00 00 04 0C 00 00 00 00 00 00 00 00 01
+resp.listFiles.empty = 02 20 0B 00 00 00 00 00 00
+resp.getMarkers = 02 23 0C 00 02 00 00 00 02 33 00 00 00 B8 0B 00 00
+resp.deleteFile = 02 22 0B 00
+resp.resend = 02 10 09 00
+resp.setFault.unsupported = 02 30 0D 07
+resp.startRecording.noSpace = 02 01 0E 05
+resp.unknownOpcode = 02 7F 05 01
+resp.tooShort = 02 03 00 02
+status = 01 01 02 03 00 00 00 B8 0B 00 00 02 00 51 58 02 02 00 01
+status.idle = 01 00 05 00 00 00 00 00 00 00 00 00 00 64 FF FF 00 00 00
+event.sessionStarted = 10 03 00 00 00 04 03 02 01 01
+event.sessionStopped = 11 03 00 00 00 B8 0B 00 00 00 00
+event.sessionStopped.storageFull = 11 09 00 00 00 0C 00 00 00 02 02
+event.marker = 12 03 00 00 00 33 00 00 00 01 00 00
+event.warning = 13 02
+audio = 03 00 00 00 32 00 00 00 00 02 02 AA BB 01 CC
+audio.start = 01 00 00 00 00 00 00 00 02 01 03 01 02 03
+audio.end.empty = 01 00 00 00 9A 00 00 00 04 00
+audio.resend = 04 03 02 01 00 00 01 00 01 03 01 10 00 02 20 21
+file = 03 00 00 00 34 12 00 00 01 02 03
+file.empty = 07 00 00 00 00 00 00 00
+baf.header = 42 41 46 31 03 00 00 00 04 03 02 01 80 3E 01 14
+crc32.check = 26 39 F4 CB
+crc32.bytes0to255 = 73 8C 05 29
+crc32.empty = 00 00 00 00
+baf.file = 42 41 46 31 02 00 00 00 00 00 00 00 80 3E 01 14 02 11 22 00 01 33
+baf.file.crc32 = 17 8C 52 92
+page.fileEntries.mtu185 = 07
+page.markerFrames.mtu185 = 2B
+page.fileEntries.mtu247 = 0A
+page.markerFrames.mtu247 = 3A
+page.fileEntries.mtu515 = 15
+page.markerFrames.mtu515 = 7D
+
+decode.empty =  -> bad_param op=00 req=00
+decode.oneByte = 03 -> bad_param op=03 req=00
+decode.getStatus = 03 02 -> ok op=03 req=02
+decode.getStatus.extraBytes = 03 02 FF -> ok op=03 req=02
+decode.unknown = 7F 05 -> unknown_opcode op=7F req=05
+decode.setTime.short = 04 06 01 -> bad_param op=04 req=06
+decode.setTime.ok = 04 04 04 03 02 01 E0 01 -> ok op=04 req=04
+decode.resend.fromGreaterThanTo = 10 09 05 00 00 00 0A 00 00 00 09 00 00 00 -> bad_param op=10 req=09
+decode.resend.ok = 10 09 05 00 00 00 09 00 00 00 09 00 00 00 -> ok op=10 req=09
+decode.readFile.short = 21 01 03 00 00 00 00 02 00 00 -> bad_param op=21 req=01
+decode.listFiles.ok = 20 0A 02 00 -> ok op=20 req=0A
+decode.getMarkers.short = 23 0C 03 00 00 00 2B -> bad_param op=23 req=0C
+decode.deleteFile.ok = 22 0B 03 00 00 00 -> ok op=22 req=0B
+decode.setFault.dropTooLarge = 30 0D E9 03 00 00 00 00 00 -> bad_param op=30 req=0D
+decode.setFault.throttleTooLarge = 30 0D 00 00 00 00 00 00 65 -> bad_param op=30 req=0D
+decode.setFault.ok = 30 0D E8 03 10 27 00 00 64 -> ok op=30 req=0D

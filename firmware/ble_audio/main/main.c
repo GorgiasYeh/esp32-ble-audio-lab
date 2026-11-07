@@ -1,0 +1,220 @@
+// ble_audio 韌體：ESP32-S3 收音 → Opus → BLE（協定 v0.2）。
+// 裝置邏輯在 components/bap_device（與 host 模擬器、Swift 自我測試共用）；這裡只把硬體接上去：
+//   NimBLE（ble.c）、ES8311 + Opus（audio.c）、PWR 鍵 / 觸控 / SD / 電源（board.c）、NVS、系統時間。
+// 所有 bap_device 呼叫都在 device task 上，其他 task 只把事件丟進佇列（bap_device.h 的執行緒規則）。
+#include <string.h>
+#include <sys/time.h>
+
+#include "audio.h"
+#include "bap_device.h"
+#include "ble.h"
+#include "board.h"
+#include "esp_heap_caps.h"
+#include "esp_log.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
+#include "freertos/task.h"
+#include "nvs.h"
+#include "nvs_flash.h"
+
+static const char *TAG = "main";
+
+#define FIRMWARE "esp32-0.1.0"
+#define DEVICE_NAME "BLEAudio"
+#define POLL_MS 10
+
+typedef enum { EV_CONTROL, EV_SUBSCRIBED, EV_FRAME, EV_KEY_SHORT, EV_KEY_LONG, EV_TOUCH } ev_type_t;
+
+typedef struct {
+    uint8_t type;
+    uint16_t len;
+    uint8_t data[256];
+} event_t;
+
+static QueueHandle_t s_queue;
+static bap_device_t *s_dev;
+static bool s_time_valid;
+static bap_led_t s_led = BAP_LED_OFF;
+
+static void post(ev_type_t type, const uint8_t *data, size_t len, TickType_t wait) {
+    event_t e = {.type = (uint8_t)type, .len = (uint16_t)(len > sizeof e.data ? sizeof e.data : len)};
+    if (data && e.len) memcpy(e.data, data, e.len);
+    if (xQueueSend(s_queue, &e, wait) != pdTRUE) ESP_LOGW(TAG, "事件佇列滿，丟掉 type=%d", type);
+}
+
+// ---------------------------------------------------------------- 其他 task 的回呼（只丟事件）
+
+static void on_control(const uint8_t *d, size_t n) { post(EV_CONTROL, d, n, 0); }
+static void on_subscribed(bool on) {
+    uint8_t b = on;
+    post(EV_SUBSCRIBED, &b, 1, portMAX_DELAY);
+}
+static void on_mtu(uint16_t mtu) { (void)mtu; }  // bap_device 每次送之前都會問 max_notify
+static void on_frame(const uint8_t *f, size_t n) { post(EV_FRAME, f, n, pdMS_TO_TICKS(20)); }
+static void on_key(key_event_t k) { post(k == KEY_SHORT ? EV_KEY_SHORT : EV_KEY_LONG, NULL, 0, portMAX_DELAY); }
+static void on_touch(void) { post(EV_TOUCH, NULL, 0, 0); }
+
+// ---------------------------------------------------------------- bap_device ops
+
+static bool op_send_audio(void *c, const uint8_t *d, size_t n) { (void)c; return ble_notify_audio(d, n); }
+static bool op_send_file(void *c, const uint8_t *d, size_t n) { (void)c; return ble_notify_file(d, n); }
+static void op_send_status(void *c, const uint8_t *d, size_t n) { (void)c; ble_notify_status(d, n); }
+static int op_max_notify(void *c) { (void)c; return ble_mtu() - 3; }
+static uint32_t op_now_ms(void *c) { (void)c; return (uint32_t)(esp_timer_get_time() / 1000); }
+
+static uint32_t op_unix_now(void *c) {
+    (void)c;
+    if (!s_time_valid) return 0;
+    struct timeval tv;
+    gettimeofday(&tv, NULL);
+    return (uint32_t)tv.tv_sec;
+}
+
+static void op_set_unix(void *c, uint32_t t, int16_t tz) {
+    (void)c;
+    (void)tz;  // 時區只影響畫面顯示（電子紙繪圖待 E1）
+    struct timeval tv = {.tv_sec = t};
+    settimeofday(&tv, NULL);
+    s_time_valid = true;  // 重開機後失效；PCF85063 RTC 待 E1
+}
+
+static uint32_t op_load_next(void *c) {
+    (void)c;
+    nvs_handle_t h;
+    uint32_t v = 0;
+    if (nvs_open("bap", NVS_READONLY, &h) == ESP_OK) {
+        nvs_get_u32(h, "next", &v);
+        nvs_close(h);
+    }
+    return v;
+}
+
+static void op_save_next(void *c, uint32_t v) {
+    (void)c;
+    nvs_handle_t h;
+    if (nvs_open("bap", NVS_READWRITE, &h) == ESP_OK) {
+        nvs_set_u32(h, "next", v);
+        nvs_commit(h);
+        nvs_close(h);
+    }
+}
+
+static uint64_t op_free_bytes(void *c) { (void)c; return board_sd_free_bytes(); }
+
+static void op_power_info(void *c, uint8_t *bat, bool *chg) {
+    (void)c;
+    *bat = 100;  // BAT_ADC（GPIO4，分壓 1/2）待 E1 量測後接上
+    *chg = false;
+}
+
+static void op_recording_changed(void *c, bool on) { (void)c; audio_set_capturing(on); }
+
+static void op_ui_changed(void *c, const bap_ui_t *u) {
+    (void)c;
+    s_led = u->led;
+    // 電子紙繪圖待 E1（11_FactoryProgram 的 port_display）；先輸出到 log
+    static const char *names[] = {"關機", "待機", "錄音中", "同步中", "資訊"};
+    ESP_LOGI(TAG, "畫面：%s・%u 分・標記 %u・未同步 %u・%s%s", names[u->screen], (unsigned)u->minutes, u->markers,
+             u->unsynced, u->connected ? "已連線" : "未連線", u->offline ? "（離線錄音）" : "");
+}
+
+static void op_power_off(void *c) { (void)c; board_power_off(); }
+static void op_log(void *c, const char *m) { (void)c; ESP_LOGI("bap", "%s", m); }
+
+// ---------------------------------------------------------------- LED（device-ux.md）
+
+static void update_led(uint32_t now_ms) {
+    bool on = false;
+    switch (s_led) {
+    case BAP_LED_OFF: on = false; break;
+    case BAP_LED_ON: on = true; break;
+    case BAP_LED_SLOW_BLINK: on = now_ms % 2000 < 200; break;  // 離線錄音：慢閃
+    case BAP_LED_SYNC_PULSE: on = now_ms % 3000 < 100; break;  // 同步中：每 3 s 閃一下
+    }
+    board_led_set(on);
+}
+
+// ---------------------------------------------------------------- device task
+
+static void refresh_status_value(void) {
+    uint8_t b[32];
+    bap_status_t s;
+    bap_device_snapshot(s_dev, &s);
+    ble_set_status_value(b, bap_msg_status(b, sizeof b, &s));
+}
+
+static void device_task(void *arg) {
+    (void)arg;
+    event_t e;
+    int64_t next_poll = esp_timer_get_time();
+    uint32_t last_stats = 0;
+    for (;;) {
+        if (xQueueReceive(s_queue, &e, pdMS_TO_TICKS(POLL_MS)) == pdTRUE) {
+            switch (e.type) {
+            case EV_CONTROL: bap_device_handle_control(s_dev, e.data, e.len); break;
+            case EV_SUBSCRIBED: bap_device_set_subscribed(s_dev, e.data[0]); break;
+            case EV_FRAME: bap_device_push_frame(s_dev, e.data, e.len); break;
+            case EV_KEY_SHORT: bap_device_short_press(s_dev); break;
+            case EV_KEY_LONG: bap_device_long_press(s_dev); break;
+            case EV_TOUCH: bap_device_touch(s_dev); break;
+            }
+        }
+        int64_t now = esp_timer_get_time();
+        if (now >= next_poll) {
+            bap_device_poll(s_dev);
+            refresh_status_value();
+            uint32_t ms = (uint32_t)(now / 1000);
+            update_led(ms);
+            if (bap_device_recording(s_dev) && ms - last_stats >= 10000) {
+                uint32_t frames, max_us, avg_us, overruns;
+                audio_stats(&frames, &max_us, &avg_us, &overruns);
+                ESP_LOGI(TAG, "Opus：%u frames、平均 %u µs、最大 %u µs、讀取逾時 %u；heap %u、PSRAM %u",
+                         (unsigned)frames, (unsigned)avg_us, (unsigned)max_us, (unsigned)overruns,
+                         (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                         (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+                last_stats = ms;
+            }
+            next_poll = now + POLL_MS * 1000;
+        }
+    }
+}
+
+void app_main(void) {
+    board_power_init();
+    esp_err_t err = nvs_flash_init();
+    if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        nvs_flash_erase();
+        err = nvs_flash_init();
+    }
+    ESP_ERROR_CHECK(err);
+    if (!board_sd_mount()) ESP_LOGE(TAG, "沒有 SD 卡：無法錄音（開始錄音會回 storage_error）");
+
+    s_queue = xQueueCreate(64, sizeof(event_t));
+    bap_device_config_t cfg;
+    bap_device_config_default(&cfg);
+    cfg.firmware = FIRMWARE;
+    cfg.storage_dir = REC_DIR;
+    cfg.bulk_per_pump = 6;  // 每 10 ms 最多 6 個補傳 / 檔案 notify（E4 量測後調）
+    bap_device_ops_t ops = {
+        .send_audio = op_send_audio, .send_file = op_send_file, .send_status = op_send_status,
+        .max_notify = op_max_notify, .now_ms = op_now_ms, .unix_now = op_unix_now, .set_unix = op_set_unix,
+        .load_next_session = op_load_next, .save_next_session = op_save_next, .free_bytes = op_free_bytes,
+        .power_info = op_power_info, .recording_changed = op_recording_changed, .ui_changed = op_ui_changed,
+        .power_off = op_power_off, .log = op_log,
+    };
+    s_dev = bap_device_create(&cfg, &ops);
+    if (!s_dev) {
+        ESP_LOGE(TAG, "bap_device 建立失敗");
+        return;
+    }
+    refresh_status_value();
+    if (!audio_init(on_frame)) ESP_LOGE(TAG, "音訊初始化失敗");
+
+    xTaskCreatePinnedToCore(device_task, "device", 8192, NULL, 7, NULL, 0);
+    ble_callbacks_t cb = {.control = on_control, .subscribed = on_subscribed, .mtu = on_mtu};
+    ble_start(DEVICE_NAME, &cb);
+    board_keys_start(on_key);
+    board_touch_start(on_touch);
+    ESP_LOGI(TAG, "%s 啟動完成", FIRMWARE);
+}

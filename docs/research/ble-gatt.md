@@ -2,7 +2,8 @@
 
 v0.2 是 App、mac-sim / 虛擬裝置、ESP32 韌體三方的合約（ADR 0002）。改協定先改這份文件，再同步：
 - 程式碼：`shared/BLEAudioKit/Sources/BLEAudioKit/ProtocolV2.swift`
-- 位元組範例測試：`shared/BLEAudioKit/Tests/BLEAudioKitTests/ProtocolV2Tests.swift`（韌體單元測試用同一組向量）
+- 位元組範例測試：`shared/BLEAudioKit/Tests/BLEAudioKitTests/ProtocolV2Tests.swift`
+- 韌體：`firmware/components/bap_proto`（編解碼）、`firmware/components/bap_device`（裝置行為）。Swift 產生 `firmware/components/bap_proto/test/vectors.txt`，C 測試逐 byte 比對（ADR 0008）
 
 E0.5 用的 v0.1 已在 P2 移除（見 git 歷史 c0c3903 以前的版本）。
 

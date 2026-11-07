@@ -1,20 +1,61 @@
 # firmware
 
-ESP-IDF 專案，版本見 `docs/decisions/0001-esp-idf-version.md`（v5.5.6）。
+ESP-IDF 專案，版本見 `docs/decisions/0001-esp-idf-version.md`（v5.5.6）。架構見 `docs/decisions/0008-firmware-before-board.md`。
 
 ## 環境
 ```sh
 . ~/esp/esp-idf/export.sh   # 每個新 shell 執行一次
 ```
 
-## 專案
+## 內容
 | 資料夾 | 內容 |
 |---|---|
-| `hello_world/` | 從 `$IDF_PATH/examples/get-started/hello_world` 複製，target `esp32s3`（E0） |
+| `components/bap_proto/` | 協定 v0.2 的 C 編解碼、CRC32、`.baf` header（純 C99）；`test/vectors.txt` 由 Swift 產生 |
+| `components/bap_device/` | 裝置邏輯（`VirtualDevice` 的 C 版）：錄音、Control、串流與背壓、補傳、讀檔、斷電恢復（C99 + POSIX stdio） |
+| `host_sim/` | `bap_devsim`：在 Mac 上執行 `bap_device`，以 stdin / stdout 代替 BLE，給 Swift 自我測試用 |
+| `ble_audio/` | 正式韌體：NimBLE GATT + ES8311 收音 + Opus（`esp_audio_codec`）+ SD 卡 + PWR 鍵 / 觸控 / LED |
+| `hello_world/` | E0 工具鏈驗證 |
+| `e1_factory/` | E1 用的官方出廠程式（`scripts/prepare-e1.sh` 產生，不進版控） |
 
+## 不需要板子的測試
+```sh
+firmware/host_sim/run-tests.sh
+```
+1. `bap_proto` 與 Swift 的位元組範例逐 byte 比對。
+2. 編譯 `bap_devsim`，跑 `CFirmwareSelfTests`：
+   - 22 項協定自我測試
+   - 斷電恢復
+   - 已結束段的補傳
+
+協定改版後，用下面的指令重產位元組範例（產生器在 `shared/BLEAudioKit/Tests/BLEAudioKitTests/GoldenVectorTests.swift`）：
+```sh
+cd shared/BLEAudioKit && UPDATE_VECTORS=1 swift test --filter GoldenVectorTests
+```
+
+## 編譯韌體
+```sh
+cd firmware/ble_audio
+idf.py set-target esp32s3   # sdkconfig 已記錄，只有第一次需要
+idf.py build
+idf.py -p /dev/cu.usbmodem* flash monitor   # 板子到貨後；按住 BOOT 再上電進下載模式
+```
+
+`ble_audio` 執行時的結構：
+- **device task**（core 0）：擁有 `bap_device`。其他 task 只丟事件到佇列，包括 Control 寫入、訂閱、Opus frame、按鍵、觸控。每 10 ms 處理一次補傳和檔案分塊，並更新 LED。
+- **NimBLE host**（core 0）：GATT 的四個 characteristic。Status 的 Read 值是 device task 更新的快照。
+- **audio task**（core 1，stack 32 KB）：讀 ES8311，16 kHz 雙聲道取左聲道，Opus 編碼成 20 ms frame。
+- **keys / touch task**：PWR 短按 < 1 s、長按 1.5 s；FT6336 INT 下降緣。
+
+錄音存在 SD 卡的 `/sdcard/rec/`，每段三個檔：`NNNNNNNN.BAF` 錄音、`.MRK` 標記、`.INF` 結束摘要。
+
+## E1：官方出廠程式
+```sh
+scripts/prepare-e1.sh        # 從 reference/ 複製 V2/11_FactoryProgram，Flash 改 8MB
+cd firmware/e1_factory && idf.py set-target esp32s3 && idf.py build
+```
+
+## hello_world
 ```sh
 cd firmware/hello_world
-idf.py set-target esp32s3   # 已設定過，sdkconfig 已記錄
 idf.py build
-idf.py -p /dev/cu.usbmodem* flash monitor   # 板子到貨後
 ```

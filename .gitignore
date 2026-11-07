@@ -27,3 +27,6 @@ xcuserdata/
 # macOS
 .DS_Store
 _to_delete/
+
+# E1 用的官方出廠程式副本（scripts/prepare-e1.sh 產生）
+firmware/e1_factory/

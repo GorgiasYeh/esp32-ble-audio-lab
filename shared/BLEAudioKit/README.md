@@ -21,3 +21,7 @@ mac-sim、iOS App 與單元測試共用的 Swift 套件。架構見 `docs/decisi
 ```sh
 swift test
 ```
+
+跨語言測試（ADR 0008）：
+- `GoldenVectorTests`：產生並檢查 `firmware/components/bap_proto/test/vectors.txt`（韌體 C 測試逐 byte 比對）。
+- `CFirmwareSelfTests`：用 `firmware/host_sim` 的 `bap_devsim` 對 C 版裝置邏輯跑 `ProtocolSelfTest`；沒有先編譯就略過（`firmware/host_sim/run-tests.sh`）。

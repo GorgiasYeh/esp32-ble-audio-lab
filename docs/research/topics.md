@@ -8,14 +8,21 @@
 - 結論：
 
 ## Opus on ESP32-S3
-- [ ] Espressif `esp_audio_codec` 的 Opus encoder 用法與授權
+- [x] Espressif `esp_audio_codec` 的 Opus encoder 用法與授權
 - [ ] 16kHz / 20ms / 24kbps 的 CPU 與記憶體成本
-- 結論：
+- 結論（2026-11-07，ADR 0008）：
+  - 用 `espressif/esp_audio_codec` 2.6.2。API：`esp_opus_enc_open` / `esp_opus_enc_process` / `esp_opus_enc_close`，設定 `esp_opus_enc_config_t`（`include/encoder/impl/esp_opus_enc.h`）。
+  - 授權是 Espressif Modified MIT，限用於 Espressif 晶片。編碼在 ESP32 上執行，沒有問題。
+  - Flash 約 139 KB。CPU 待 E3：韌體每 10 秒 log 平均與最大編碼時間。
 
 ## NimBLE GATT server
-- [ ] ESP-IDF 的 `bleprph` 範例
-- [ ] MTU、Data Length Extension、2M PHY 設定方式
-- 結論：
+- [x] ESP-IDF 的 `bleprph` 範例
+- [x] MTU、Data Length Extension、2M PHY 設定方式
+- 結論（2026-11-07，`firmware/ble_audio/main/ble.c`）：
+  - MTU：`CONFIG_BT_NIMBLE_ATT_PREFERRED_MTU=517` 加上 `ble_att_set_preferred_mtu`。
+  - 連線後：`ble_hs_hci_util_set_data_len(conn, 251, 2120)`、`ble_gap_set_prefered_le_phy(… 2M …)`、`ble_gap_update_params`（15–30 ms）。
+  - notify 用 `ble_gatts_notify_custom`，mbuf 不夠時回錯誤，當作背壓。
+  - 實際協商結果待 E4 從 log 記錄。
 
 ## iOS CoreBluetooth
 - [ ] `bluetooth-central` 背景模式的限制

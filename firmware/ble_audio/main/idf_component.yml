@@ -1,0 +1,4 @@
+dependencies:
+  idf: ">=5.5.0"
+  # Opus 編碼（ADR 0008）
+  espressif/esp_audio_codec: "^2.3.0"
