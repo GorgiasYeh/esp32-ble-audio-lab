@@ -755,7 +755,12 @@ static void handle_resend(bap_device_t *d, const bap_cmd_t *c) {
     if (to >= frames) return respond(d, c->opcode, c->req_id, BAP_RES_BAD_PARAM);
     char p[PATH_CAP];
     path_for(d, session, "BAF", p, sizeof p);
-    if (live) fflush(d->rec.fp);  // 讀檔前把寫入的緩衝送出
+    // 讀檔前把寫入的緩衝送出。fflush 不夠：ESP-IDF FATFS 的資料還在寫入端 FIL 的 sector 緩衝、目錄項的檔案大小
+    // 也要 f_sync 才更新，另開的 FILE 會讀到舊大小而 EOF（E1 實機自我測試 #13；POSIX 的 host_sim 不會發生）。
+    if (live) {
+        fflush(d->rec.fp);
+        fsync(fileno(d->rec.fp));
+    }
     FILE *f = fopen(p, "rb");
     if (!f || !seek_frame(d, f, session, from)) {
         if (f) fclose(f);

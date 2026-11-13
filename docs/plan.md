@@ -120,12 +120,27 @@ P2 前的待決事項已全部定案。
 - 等板子：電子紙繪圖、觸控座標、LED 極性、電量、RTC、麥克風聲道與增益、Opus CPU 佔用、BLE 實際參數。
 
 ## E1 板子上電
-- [ ] 確認板子型號與晶片（N8R8）
-- [ ] 燒官方範例：電子紙顯示、觸控座標、按鈕、SD 卡讀寫（`scripts/prepare-e1.sh` 準備 `firmware/e1_factory`）
-- [ ] 燒 `firmware/ble_audio`，App 執行協定自我測試 22 項全過
+- [x] 確認板子型號與晶片（N8R8）（2026-11-13：ESP32-S3-PICO-1 rev v0.2、Flash 8MB XMC、PSRAM 8MB AP_3v3、USB-Serial/JTAG）
+- [x] 燒官方範例：電子紙顯示、觸控座標、按鈕、SD 卡讀寫（`scripts/prepare-e1.sh` 準備 `firmware/e1_factory`）
+  - 2026-11-13：先把原廠 Flash 整顆備份到 `backups/`（8 MB，不進版控），再燒 `e1_factory`。
+  - 開機 log：PSRAM 8 MB 測試 OK、PCF85063 OK、SHTC3 ID 0x0887、ES8311 I2C 有回應且 codec 開啟成功（I2C scan 待辦結案）、電子紙 SPI 與 LVGL 啟動。CPU 160 MHz（出廠程式設定）。
+  - 手動：電子紙顯示正常；PWR 單擊切頁、BOOT 長按全白頁、BOOT 單擊喇叭有聲；PWR 雙擊進觸控測試頁，點按有反應。
+  - **SD 卡未測**（沒插卡，`sdmmc_init_ocr` 逾時 0x107 屬預期）。插卡後：卡片握手通過，但 `f_mount` 回 13（FR_NO_FILESYSTEM），卡不是 FAT 格式。在 Mac 重新格式化成 FAT32（MBR）後，`ble_audio` 掛載成功：SDHC、249,737,216 sectors（約 128 GB），`/sdcard/rec` 建立正常；觸控四角對應的 X/Y 方向留到 `ble_audio` 用 log 確認。
+  - 附帶：出廠程式全雙工時 I2S RX 為 slave，log 警告 mclk/bclk 比 3 < 4；`ble_audio` 只錄音，E2 時確認自己的 MCLK 倍率。
+- [x] 燒 `firmware/ble_audio`，App 執行協定自我測試 22 項全過
+  - 2026-11-13 第 1 次（報告 `recordings/e1/selftest-20261113-163148.md`）：**21 / 22**，8.3 秒。#13「錄音中補傳」失敗。原因：ESP-IDF FATFS 只 `fflush` 不夠，另開的讀取端看到目錄項的舊檔案大小而 EOF。修法：`handle_resend` 補一個 `fsync`，host 測試全過。其他觀察：錄 6.3 s 共 313 frames（49.5 frames/s）、檔案 16321 bytes（約 52 B/frame）；128 GB 卡的剩餘分鐘超過 uint16，狀態回 65535。
+  - 2026-11-13 第 2 次（`recordings/e1/selftest-20261113-163435.md`）：**22 / 22 通過**，5.1 秒。錄 3.3 s 共 165 frames（49.0 frames/s）、8579 bytes；序列埠 log 確認「補傳完成 session=2 到 seq 9」；整檔 8579 bytes 讀回約 0.18 s（約 47 KB/s）。錄音中的局刷不影響串流。
+  - 2026-11-13：已燒錄並開機（esp32-0.1.0，CPU 240 MHz）。無 SD 卡時正確降級（開始錄音回 storage_error）；ES8311 slave 模式啟動；NimBLE 廣播「BLEAudio」。log 有一行 `i2c.master: this port has not been initialized`，隨後 codec 取得 master handle 成功，待查是否無害。自我測試待插 SD 卡後執行。
+  - 2026-11-13：iPhone 14 Pro 以 BLE 連上，顯示韌體 esp32-0.1.0、協定 v0.2，**MTU 515**。電子紙繪圖尚未實作（開機關掉 EPD 電源，畫面停在出廠程式最後一頁）。
+  - 2026-11-13：電子紙繪圖完成（ADR 0009）：自繪 1-bit framebuffer + 建置時由 PingFang 產生的點陣字，`preview/run.sh` 可在 Mac 預覽。實測全刷 2110 ms、局刷 576 ms。同次 log 的 BLE 參數：2M PHY、MTU 527、連線間隔 30 ms、latency 0、timeout 4 s（iPhone 14 Pro，App 自動重連）。
 
 **驗收**：四項功能都正常。
-**結果**：
+**結果**：2026-11-13 通過（觸控座標方向除外）。
+- 晶片：N8R8。
+- 出廠程式：電子紙、按鍵、喇叭、觸控都正常。
+- `ble_audio`：BLE（2M PHY、MTU 527、30 ms）、SD（128 GB FAT32）、ES8311 錄音 + Opus、電子紙繪圖（ADR 0009）都正常。
+- 自我測試 22 / 22。實機抓到一個 host 測不到的 bug：FATFS 要 `fsync` 才讀得到。
+- 留給後續：觸控 X/Y 方向、LED 極性、電量 ADC、RTC 斷電保持、`i2c.master` 初始化警告、局刷 576 ms 比規格慢。
 
 ## E2 收音
 - [ ] ES8311 設定 16kHz / 16-bit / 單聲道，錄 WAV 到 SD

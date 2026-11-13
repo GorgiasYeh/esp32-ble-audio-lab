@@ -9,6 +9,7 @@
 #include "bap_device.h"
 #include "ble.h"
 #include "board.h"
+#include "display.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -73,7 +74,7 @@ static uint32_t op_unix_now(void *c) {
 
 static void op_set_unix(void *c, uint32_t t, int16_t tz) {
     (void)c;
-    (void)tz;  // 時區只影響畫面顯示（電子紙繪圖待 E1）
+    display_set_tz(tz);  // 時區只影響畫面時鐘
     struct timeval tv = {.tv_sec = t};
     settimeofday(&tv, NULL);
     s_time_valid = true;  // 重開機後失效；PCF85063 RTC 待 E1
@@ -113,13 +114,17 @@ static void op_recording_changed(void *c, bool on) { (void)c; audio_set_capturin
 static void op_ui_changed(void *c, const bap_ui_t *u) {
     (void)c;
     s_led = u->led;
-    // 電子紙繪圖待 E1（11_FactoryProgram 的 port_display）；先輸出到 log
+    display_update(u);
     static const char *names[] = {"關機", "待機", "錄音中", "同步中", "資訊"};
     ESP_LOGI(TAG, "畫面：%s・%u 分・標記 %u・未同步 %u・%s%s", names[u->screen], (unsigned)u->minutes, u->markers,
              u->unsynced, u->connected ? "已連線" : "未連線", u->offline ? "（離線錄音）" : "");
 }
 
-static void op_power_off(void *c) { (void)c; board_power_off(); }
+static void op_power_off(void *c) {
+    (void)c;
+    if (!display_wait_idle(5000)) ESP_LOGW(TAG, "關機畫面沒刷完");  // 斷電後電子紙停在「已關機」
+    board_power_off();
+}
 static void op_log(void *c, const char *m) { (void)c; ESP_LOGI("bap", "%s", m); }
 
 // ---------------------------------------------------------------- LED（device-ux.md）
@@ -188,6 +193,7 @@ void app_main(void) {
         err = nvs_flash_init();
     }
     ESP_ERROR_CHECK(err);
+    display_start(FIRMWARE, DEVICE_NAME);  // 要在 bap_device_create 之前：建立時就會送第一張畫面
     if (!board_sd_mount()) ESP_LOGE(TAG, "沒有 SD 卡：無法錄音（開始錄音會回 storage_error）");
 
     s_queue = xQueueCreate(64, sizeof(event_t));

@@ -13,7 +13,7 @@ ESP-IDF 專案，版本見 `docs/decisions/0001-esp-idf-version.md`（v5.5.6）�
 | `components/bap_proto/` | 協定 v0.2 的 C 編解碼、CRC32、`.baf` header（純 C99）；`test/vectors.txt` 由 Swift 產生 |
 | `components/bap_device/` | 裝置邏輯（`VirtualDevice` 的 C 版）：錄音、Control、串流與背壓、補傳、讀檔、斷電恢復（C99 + POSIX stdio） |
 | `host_sim/` | `bap_devsim`：在 Mac 上執行 `bap_device`，以 stdin / stdout 代替 BLE，給 Swift 自我測試用 |
-| `ble_audio/` | 正式韌體：NimBLE GATT + ES8311 收音 + Opus（`esp_audio_codec`）+ SD 卡 + PWR 鍵 / 觸控 / LED |
+| `ble_audio/` | 正式韌體：NimBLE GATT + ES8311 收音 + Opus（`esp_audio_codec`）+ SD 卡 + PWR 鍵 / 觸控 / LED + 電子紙（ADR 0009） |
 | `hello_world/` | E0 工具鏈驗證 |
 | `e1_factory/` | E1 用的官方出廠程式（`scripts/prepare-e1.sh` 產生，不進版控） |
 
@@ -45,6 +45,12 @@ idf.py -p /dev/cu.usbmodem* flash monitor   # 板子到貨後；按住 BOOT 再�
 - **NimBLE host**（core 0）：GATT 的四個 characteristic。Status 的 Read 值是 device task 更新的快照。
 - **audio task**（core 1，stack 32 KB）：讀 ES8311，16 kHz 雙聲道取左聲道，Opus 編碼成 20 ms frame。
 - **keys / touch task**：PWR 短按 < 1 s、長按 1.5 s；FT6336 INT 下降緣。
+- **display task**（core 0）：把 `bap_ui_t` 畫成 1-bit 畫面（`ui_draw.c`）後刷到電子紙（`epd.c`）。開機與關機全刷，平常局刷，每 10 次局刷全刷一次。
+
+電子紙字型在建置時由 `scripts/make-epd-font.swift` 產生（macOS CoreText、PingFang TC），只抽 `ui_draw.c` 字串常值裡用到的字。在 Mac 上預覽所有畫面：
+```sh
+firmware/ble_audio/preview/run.sh   # 輸出 firmware/ble_audio/build/preview/screens.png
+```
 
 錄音存在 SD 卡的 `/sdcard/rec/`，每段三個檔：`NNNNNNNN.BAF` 錄音、`.MRK` 標記、`.INF` 結束摘要。
 

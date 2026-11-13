@@ -30,3 +30,6 @@ _to_delete/
 
 # E1 用的官方出廠程式副本（scripts/prepare-e1.sh 產生）
 firmware/e1_factory/
+
+# 板子原廠 Flash 備份（8MB），只留本機
+backups/

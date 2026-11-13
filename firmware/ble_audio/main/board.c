@@ -27,7 +27,7 @@ void board_power_init(void) {
     out_pin(PIN_BAT_CONTROL, 1);
     out_pin(PIN_AUDIO_PWR, 0);
     out_pin(PIN_PA_CTRL, 0);
-    out_pin(PIN_EPD_PWR, 1);  // 電子紙繪圖還沒接（待 E1），先關電源
+    out_pin(PIN_EPD_PWR, 1);  // 先關；display_start() 再開
     out_pin(PIN_LED, 0);
 }
 

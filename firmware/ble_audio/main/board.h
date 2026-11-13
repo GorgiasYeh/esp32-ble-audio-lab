@@ -13,6 +13,14 @@
 #define PIN_EPD_PWR GPIO_NUM_6       // EPD3V3_EN，低 = 開
 #define PIN_PA_CTRL GPIO_NUM_46      // NS4150B 功放使能；只錄音不放音，保持關閉
 
+// 電子紙 SPI（SPI2_HOST；epd.c）
+#define PIN_EPD_SCK GPIO_NUM_12
+#define PIN_EPD_MOSI GPIO_NUM_13
+#define PIN_EPD_CS GPIO_NUM_11
+#define PIN_EPD_DC GPIO_NUM_10
+#define PIN_EPD_RST GPIO_NUM_9
+#define PIN_EPD_BUSY GPIO_NUM_8  // 高 = 忙
+
 // 按鍵（按下 = 低，10K 上拉）
 #define PIN_PWR_KEY GPIO_NUM_18
 // BOOT（GPIO0）保留給下載模式，韌體不用（ADR 0003）
