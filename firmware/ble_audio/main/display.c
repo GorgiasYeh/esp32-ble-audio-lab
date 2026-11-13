@@ -42,7 +42,9 @@ static void display_task(void *arg) {
         if (!have_last || memcmp(&a, &b, sizeof a) != 0) {
             ui_draw(s_fb, &u, &info);
             // 關機畫面要長期保留：全刷，畫完讓電子紙睡
-            bool full = partials >= PARTIALS_BEFORE_FULL || u.screen == BAP_SCREEN_OFF;
+            // 播放器裡連續操作時不插入 2 秒的全刷（離開播放器的第一張再補）；殘影最多累積到 3 倍
+            bool due = partials >= (u.screen == BAP_SCREEN_PLAYING ? 3 * PARTIALS_BEFORE_FULL : PARTIALS_BEFORE_FULL);
+            bool full = due || u.screen == BAP_SCREEN_OFF;
             int64_t t0 = esp_timer_get_time();
             if (full) {
                 epd_show_full(s_fb);

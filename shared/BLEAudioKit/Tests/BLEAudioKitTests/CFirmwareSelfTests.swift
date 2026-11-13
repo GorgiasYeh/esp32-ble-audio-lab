@@ -23,12 +23,25 @@ final class DevSim {
     private(set) var audio: [StreamPacket] = []
     private(set) var chunks: [FileChunk] = []
     private(set) var logs: [String] = []
+    /// 'U'：畫面模型（screen 對應 bap_screen_t：0 關機、1 待機、2 錄音、3 同步、4 資訊、5 播放）。
+    struct Screen: Equatable {
+        var screen: UInt8; var canPlay: Bool; var playSession: UInt32
+        var paused = false; var index: UInt16 = 0; var count: UInt16 = 0
+    }
+    private(set) var screens: [Screen] = []
+    /// 'Y'：試聽開始（frames、路徑）或停止（nil）。
+    struct Play: Equatable { var frames: UInt32; var path: String }
+    private(set) var plays: [Play?] = []
+    /// 'Y' 2：暫停（true）/ 繼續（false）。
+    private(set) var pauses: [Bool] = []
+    /// 'W'：待機狀態變化（ADR 0011）。
+    private(set) var standby: [Bool] = []
     /// 有設定時 notify 轉給自我測試（App 的 RxController 做的事）。
     var selfTest: ProtocolSelfTest?
 
-    init(dir: URL, mtu: Int = 247) throws {
+    init(dir: URL, mtu: Int = 247, autoOffMs: Int? = nil) throws {
         process.executableURL = Self.binary
-        process.arguments = [dir.path, String(mtu)]
+        process.arguments = [dir.path, String(mtu)] + (autoOffMs.map { [String($0)] } ?? [])
         process.standardInput = stdin
         process.standardOutput = stdout
         stdout.fileHandleForReading.readabilityHandler = { [weak self] h in
@@ -44,13 +57,20 @@ final class DevSim {
 
     func kill() {
         stdout.fileHandleForReading.readabilityHandler = nil
-        if process.isRunning { Darwin.kill(process.processIdentifier, SIGKILL); process.waitUntilExit() }
+        if process.isRunning { Darwin.kill(process.processIdentifier, SIGKILL); waitExit() }
     }
 
     func quit() {
         send("Q")
-        process.waitUntilExit()
+        waitExit()
         stdout.fileHandleForReading.readabilityHandler = nil
+    }
+
+    /// 不用 waitUntilExit：它靠目前執行緒的 RunLoop 收結束通知，在 async 測試（協作執行緒、沒有 RunLoop）裡偶爾永遠等不到。
+    private func waitExit(timeout: TimeInterval = 5) {
+        let deadline = Date().addingTimeInterval(timeout)
+        while process.isRunning && Date() < deadline { usleep(10_000) }
+        if process.isRunning { Darwin.kill(process.processIdentifier, SIGKILL) }
     }
 
     func send(_ type: Character, _ payload: Data = Data()) {
@@ -80,6 +100,27 @@ final class DevSim {
             case UInt8(ascii: "A"): if let p = StreamPacket.decode(payload) { audio.append(p) }
             case UInt8(ascii: "F"): if let c = FileChunk.decode(payload) { chunks.append(c) }
             case UInt8(ascii: "G"): logs.append(String(decoding: payload, as: UTF8.self))
+            case UInt8(ascii: "U") where payload.count >= 8:
+                let b = [UInt8](payload)
+                var sc = Screen(screen: b[0], canPlay: b[3] != 0,
+                                playSession: UInt32(b[4]) | UInt32(b[5]) << 8 | UInt32(b[6]) << 16 | UInt32(b[7]) << 24)
+                if b.count >= 13 {
+                    sc.paused = b[8] != 0
+                    sc.index = UInt16(b[9]) | UInt16(b[10]) << 8
+                    sc.count = UInt16(b[11]) | UInt16(b[12]) << 8
+                }
+                screens.append(sc)
+            case UInt8(ascii: "W"): standby.append(payload.first == 1)
+            case UInt8(ascii: "Y"):
+                let b = [UInt8](payload)
+                if b.first == 2, b.count >= 2 {
+                    pauses.append(b[1] != 0)
+                } else if b.first == 1, b.count >= 5 {
+                    let frames = UInt32(b[1]) | UInt32(b[2]) << 8 | UInt32(b[3]) << 16 | UInt32(b[4]) << 24
+                    plays.append(Play(frames: frames, path: String(decoding: b[5...], as: UTF8.self)))
+                } else {
+                    plays.append(nil)
+                }
             default: break
             }
         }
@@ -95,6 +136,20 @@ final class DevSim {
     }
 
     func snapshot<T>(_ f: (DevSim) -> T) -> T { lock.locked { f(self) } }
+
+    /// 等到條件成立（逾時回 false）。
+    func waitFor(_ timeout: TimeInterval = 2, _ cond: (DevSim) -> Bool) async -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if snapshot(cond) { return true }
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        return false
+    }
+
+    var lastScreen: Screen? { snapshot { $0.screens.last } }
+
+    func setFreeBytes(_ n: UInt64) { send("B", Data((0 ..< 8).map { UInt8(truncatingIfNeeded: n >> (8 * $0)) })) }
 
     /// 送指令並等回應（不經自我測試，給恢復測試用）。
     func request(_ cmd: Command, timeout: TimeInterval = 3) async throws -> DeviceMessage.Response {

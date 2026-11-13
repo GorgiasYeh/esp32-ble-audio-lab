@@ -22,3 +22,5 @@ void ble_notify_status(const uint8_t *data, size_t len);
 /// Status 的 Read 值（裝置 task 更新快照）。
 void ble_set_status_value(const uint8_t *data, size_t len);
 uint16_t ble_mtu(void);
+/// 待機省電（ADR 0011）：放慢連線間隔（加 latency）；離開待機時換回快速。可在任何 task 呼叫。
+void ble_set_low_power(bool on);

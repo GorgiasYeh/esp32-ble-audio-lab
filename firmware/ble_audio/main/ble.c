@@ -4,6 +4,7 @@
 
 #include "bap_proto.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "host/ble_hs.h"
@@ -35,6 +36,7 @@ static uint8_t s_status_value[BAP_STATUS_SNAPSHOT_SIZE + 1];
 static size_t s_status_len;
 
 static void advertise(void);
+static void advertise_slow(void);
 
 // ---------------------------------------------------------------- GATT
 
@@ -125,6 +127,33 @@ static void set_subscribed(bool on) {
     s_cb.subscribed(on);
 }
 
+// 連線參數（單位 1.25 ms / 10 ms），都在 Apple Accessory Design Guidelines 的範圍內：
+// 快速 15–30 ms、latency 0、timeout 4 s（錄音串流、傳檔）；
+// 待機 100–125 ms、latency 4（裝置每 5 個事件才醒一次，約 0.6 s）、timeout 5 s。
+static const struct ble_gap_upd_params FAST = {.itvl_min = 12, .itvl_max = 24, .latency = 0, .supervision_timeout = 400};
+static const struct ble_gap_upd_params SLOW = {.itvl_min = 80, .itvl_max = 100, .latency = 4, .supervision_timeout = 500};
+static volatile bool s_low_power;
+static esp_timer_handle_t s_settle;
+
+static void apply_conn_params(void) {
+    if (s_conn == BLE_HS_CONN_HANDLE_NONE) return;
+    struct ble_gap_upd_params p = s_low_power ? SLOW : FAST;
+    int rc = ble_gap_update_params(s_conn, &p);
+    if (rc != 0 && rc != BLE_HS_EALREADY) ESP_LOGW(TAG, "更新連線參數失敗 rc=%d", rc);
+}
+
+// 剛連上的 10 秒維持快速（服務探索、MTU、訂閱、清單同步），之後才看是否待機
+static void settle_cb(void *arg) {
+    (void)arg;
+    if (s_low_power) apply_conn_params();
+}
+
+void ble_set_low_power(bool on) {
+    if (s_low_power == on) return;
+    s_low_power = on;
+    if (!on || !esp_timer_is_active(s_settle)) apply_conn_params();
+}
+
 static int gap_event(struct ble_gap_event *ev, void *arg) {
     (void)arg;
     switch (ev->type) {
@@ -140,9 +169,10 @@ static int gap_event(struct ble_gap_event *ev, void *arg) {
         ble_hs_hci_util_set_data_len(s_conn, 251, 2120);
         ble_gap_set_prefered_le_phy(s_conn, BLE_GAP_LE_PHY_2M_MASK, BLE_GAP_LE_PHY_2M_MASK, 0);
         {
-            struct ble_gap_upd_params p = {.itvl_min = 12, .itvl_max = 24, .latency = 0,
-                                           .supervision_timeout = 400, .min_ce_len = 0, .max_ce_len = 0};
+            struct ble_gap_upd_params p = FAST;
             ble_gap_update_params(s_conn, &p);
+            esp_timer_stop(s_settle);
+            esp_timer_start_once(s_settle, 10 * 1000 * 1000);
         }
         return 0;
     case BLE_GAP_EVENT_DISCONNECT:
@@ -169,12 +199,16 @@ static int gap_event(struct ble_gap_event *ev, void *arg) {
     case BLE_GAP_EVENT_PHY_UPDATE_COMPLETE:
         ESP_LOGI(TAG, "PHY tx=%d rx=%d", ev->phy_updated.tx_phy, ev->phy_updated.rx_phy);
         return 0;
-    case BLE_GAP_EVENT_ADV_COMPLETE: advertise(); return 0;
+    case BLE_GAP_EVENT_ADV_COMPLETE:
+        // 快速廣播 60 秒沒人連 → 改成約 1 秒一次（ADR 0011）
+        if (ev->adv_complete.reason == BLE_HS_ETIMEOUT) advertise_slow();
+        else if (s_conn == BLE_HS_CONN_HANDLE_NONE) advertise();
+        return 0;
     default: return 0;
     }
 }
 
-static void advertise(void) {
+static void start_adv(uint16_t itvl_min, uint16_t itvl_max, int32_t duration_ms) {
     struct ble_hs_adv_fields f = {0};
     f.flags = BLE_HS_ADV_F_DISC_GEN | BLE_HS_ADV_F_BREDR_UNSUP;
     f.uuids128 = (ble_uuid128_t *)&UUID_SERVICE;  // App 以 Service UUID 過濾
@@ -188,9 +222,18 @@ static void advertise(void) {
     sr.name_is_complete = 1;
     ble_gap_adv_rsp_set_fields(&sr);
     struct ble_gap_adv_params p = {.conn_mode = BLE_GAP_CONN_MODE_UND, .disc_mode = BLE_GAP_DISC_MODE_GEN,
-                                   .itvl_min = 160, .itvl_max = 320};  // 100–200 ms
-    rc = ble_gap_adv_start(s_addr_type, NULL, BLE_HS_FOREVER, &p, gap_event, NULL);
+                                   .itvl_min = itvl_min, .itvl_max = itvl_max};
+    rc = ble_gap_adv_start(s_addr_type, NULL, duration_ms, &p, gap_event, NULL);
     if (rc != 0 && rc != BLE_HS_EALREADY) ESP_LOGE(TAG, "廣播失敗 rc=%d", rc);
+}
+
+/// 開機或斷線後：100–200 ms，持續 60 秒（手機在旁邊時很快就能重連）。
+static void advertise(void) { start_adv(160, 320, 60 * 1000); }
+
+/// 60 秒沒人連：1022.5 ms（Apple 建議的間隔之一），一直廣播。
+static void advertise_slow(void) {
+    ESP_LOGI(TAG, "60 秒沒有連線，廣播放慢到約 1 秒");
+    start_adv(1636, 1636, BLE_HS_FOREVER);
 }
 
 static void on_sync(void) {
@@ -211,6 +254,8 @@ static void host_task(void *param) {
 void ble_start(const char *device_name, const ble_callbacks_t *cb) {
     s_cb = *cb;
     s_name = device_name;
+    esp_timer_create_args_t ta = {.callback = settle_cb, .name = "ble_settle"};
+    ESP_ERROR_CHECK(esp_timer_create(&ta, &s_settle));
     ESP_ERROR_CHECK(nimble_port_init());
     ble_hs_cfg.sync_cb = on_sync;
     ble_hs_cfg.reset_cb = on_reset;

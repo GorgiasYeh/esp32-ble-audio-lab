@@ -6,7 +6,7 @@
 #include "ui_draw.h"
 
 #define COLS 3
-#define ROWS 2
+#define ROWS 3
 #define GAP 8
 #define SHEET_W (COLS * UI_W + (COLS + 1) * GAP)
 #define SHEET_H (ROWS * UI_H + (ROWS + 1) * GAP)
@@ -30,6 +30,9 @@ int main(int argc, char **argv) {
         {.screen = BAP_SCREEN_SYNCING, .connected = true, .battery = 79, .sync_percent = 60, .unsynced = 2, .clock_minute = clock},
         {.screen = BAP_SCREEN_INFO, .connected = false, .battery = 100, .free_minutes = 4 * 60 + 25},
         {.screen = BAP_SCREEN_OFF, .battery = 64, .unsynced = 1},
+        {.screen = BAP_SCREEN_INFO, .connected = true, .battery = 90, .free_minutes = 65535, .can_play = true, .clock_minute = clock},
+        {.screen = BAP_SCREEN_PLAYING, .connected = true, .battery = 90, .play_session = 3, .play_seconds = 135, .play_index = 1, .play_count = 3, .clock_minute = clock},
+        {.screen = BAP_SCREEN_PLAYING, .connected = false, .battery = 90, .play_session = 12, .play_seconds = 6312, .play_paused = true, .play_index = 12, .play_count = 15, .clock_minute = clock},
     };
     memset(sheet, 0, sizeof sheet);
     static uint8_t fb[UI_FB_BYTES];

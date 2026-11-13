@@ -110,6 +110,10 @@ void epd_init(void) {
                          .mode = GPIO_MODE_OUTPUT};
     gpio_config(&out);
     gpio_set_level(PIN_EPD_CS, 1);
+    // 輕睡眠時 GPIO 預設會被隔離：RST 浮接可能讓控制器重置（局刷的底圖就沒了），CS 浮接可能收到雜訊
+    gpio_sleep_sel_dis(PIN_EPD_RST);
+    gpio_sleep_sel_dis(PIN_EPD_DC);
+    gpio_sleep_sel_dis(PIN_EPD_CS);
     gpio_config_t in = {.pin_bit_mask = 1ULL << PIN_EPD_BUSY, .mode = GPIO_MODE_INPUT};
     gpio_config(&in);
 }

@@ -26,9 +26,15 @@ final class RecordingStore: NSObject, ObservableObject, AVAudioPlayerDelegate {
 
     func reload() {
         let urls = (try? FileManager.default.contentsOfDirectory(at: Self.directory, includingPropertiesForKeys: nil)) ?? []
-        items = urls.filter { $0.pathExtension == "json" }
+        var metas = urls.filter { $0.pathExtension == "json" }
             .compactMap { try? JSONDecoder().decode(RecordingMeta.self, from: Data(contentsOf: $0)) }
-            .sorted { $0.receivedAt > $1.receivedAt }
+        let dups = RecordingMerge.duplicates(in: metas)
+        for m in dups {
+            try? FileManager.default.removeItem(at: m.bafURL)
+            try? FileManager.default.removeItem(at: m.metaURL)
+        }
+        metas.removeAll { m in dups.contains { $0.id == m.id } }
+        items = metas.sorted { $0.receivedAt > $1.receivedAt }
     }
 
     func delete(_ m: RecordingMeta) {

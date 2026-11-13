@@ -37,7 +37,8 @@ final class LiveRecorder {
     private(set) var meta: RecordingMeta?
     private(set) var assembler: FrameAssembler?
     private var startTimes: [UInt32: UInt32] = [:]
-    var deviceName = ""
+    /// 每段開始時才讀：App 啟動時還沒連上裝置，名稱是空字串，不能先存下來。
+    var deviceName: () -> String = { "" }
     /// 一段結束（完整或中斷）時呼叫。
     var onFinish: ((RecordingMeta) -> Void)?
 
@@ -100,7 +101,7 @@ final class LiveRecorder {
         let name = "S\(session)-\(f.string(from: now)).baf"
         let start = startTimes[session] ?? 0
         assembler = FrameAssembler(session: session)
-        meta = RecordingMeta(fileName: name, session: session, deviceName: deviceName, startUnix: start,
+        meta = RecordingMeta(fileName: name, session: session, deviceName: deviceName(), startUnix: start,
                              receivedAt: now, frames: 0, lostFrames: 0, markers: [], complete: false,
                              joinedLate: joinedLate, size: 0, crc32: 0)
         writeFile()
@@ -162,8 +163,10 @@ enum RecordingMerge {
             .filter { $0.pathExtension == "json" }
             .compactMap { try? JSONDecoder().decode(RecordingMeta.self, from: Data(contentsOf: $0)) }
         // 同裝置、同段號、開始時間相同（或即時串流沒拿到開始時間），且還沒被同步過的才算同一段。
+        // 裝置名稱空白：舊版 App 的即時串流檔（名稱在連上前就取了），也算同一台。
         let existing = metas.filter {
-            $0.session == p.entry.session && $0.deviceName == deviceName && $0.syncedFromDevice != true
+            $0.session == p.entry.session && ($0.deviceName == deviceName || $0.deviceName.isEmpty)
+                && $0.syncedFromDevice != true
                 && ($0.startUnix == p.entry.startUnix || $0.startUnix == 0)
         }.max { $0.receivedAt < $1.receivedAt }
 
@@ -190,5 +193,14 @@ enum RecordingMerge {
         m.syncedFromDevice = true
         try JSONEncoder().encode(m).write(to: m.metaURL, options: .atomic)
         return m
+    }
+
+    /// 舊版 App 留下的重複：即時串流存的那份與裝置同步的那份內容完全相同（段號、大小、CRC 都一樣），
+    /// 回傳可以刪掉的即時串流那份。內容不同的（例如有缺 frame）不算重複，留給使用者判斷。
+    static func duplicates(in metas: [RecordingMeta]) -> [RecordingMeta] {
+        let synced = Set(metas.filter { $0.syncedFromDevice == true }.map { "\($0.session)/\($0.size)/\($0.crc32)" })
+        return metas.filter {
+            $0.syncedFromDevice != true && $0.size > 0 && synced.contains("\($0.session)/\($0.size)/\($0.crc32)")
+        }
     }
 }

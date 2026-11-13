@@ -43,7 +43,7 @@ idf.py -p /dev/cu.usbmodem* flash monitor   # 板子到貨後；按住 BOOT 再�
 `ble_audio` 執行時的結構：
 - **device task**（core 0）：擁有 `bap_device`。其他 task 只丟事件到佇列，包括 Control 寫入、訂閱、Opus frame、按鍵、觸控。每 10 ms 處理一次補傳和檔案分塊，並更新 LED。
 - **NimBLE host**（core 0）：GATT 的四個 characteristic。Status 的 Read 值是 device task 更新的快照。
-- **audio task**（core 1，stack 32 KB）：讀 ES8311，16 kHz 雙聲道取左聲道，Opus 編碼成 20 ms frame。
+- **audio task**（core 1，stack 32 KB）：讀 ES8311，16 kHz 雙聲道取左聲道，Opus 編碼成 20 ms frame。不錄音時可播放：讀 `.BAF`、Opus 解碼、複製成雙聲道寫到 ES8311（ADR 0010）。
 - **keys / touch task**：PWR 短按 < 1 s、長按 1.5 s；FT6336 INT 下降緣。
 - **display task**（core 0）：把 `bap_ui_t` 畫成 1-bit 畫面（`ui_draw.c`）後刷到電子紙（`epd.c`）。開機與關機全刷，平常局刷，每 10 次局刷全刷一次。
 
@@ -52,7 +52,9 @@ idf.py -p /dev/cu.usbmodem* flash monitor   # 板子到貨後；按住 BOOT 再�
 firmware/ble_audio/preview/run.sh   # 輸出 firmware/ble_audio/build/preview/screens.png
 ```
 
-錄音存在 SD 卡的 `/sdcard/rec/`，每段三個檔：`NNNNNNNN.BAF` 錄音、`.MRK` 標記、`.INF` 結束摘要。
+錄音存在 SD 卡的 `/sdcard/rec/`，每段三個檔：`NNNNNNNN.BAF` 錄音、`.MRK` 標記、`.INF` 結束摘要。App 同步完送 `deleteFile` 後，檔案不會立刻刪除，只在 `.INF` 標為已同步；剩餘空間低於 60 分鐘時，才從最舊的已同步段開始刪（ADR 0010）。
+
+裝置上試聽：待機時觸控 → 資訊頁 → 再觸控，就會播放最近一段。播放中觸控或按 PWR 會停止。
 
 ## E1：官方出廠程式
 ```sh

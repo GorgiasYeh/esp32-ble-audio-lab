@@ -24,7 +24,11 @@ typedef enum {
     BAP_SCREEN_RECORDING,
     BAP_SCREEN_SYNCING,
     BAP_SCREEN_INFO,
+    BAP_SCREEN_PLAYING,  // 本機試聽（ADR 0010）
 } bap_screen_t;
+
+/// 觸控位置：畫面左右三等分（播放器：上一段 / 暫停 / 下一段）。其他畫面不分區。
+typedef enum { BAP_TOUCH_CENTER, BAP_TOUCH_LEFT, BAP_TOUCH_RIGHT } bap_touch_zone_t;
 
 typedef enum { BAP_LED_OFF, BAP_LED_ON, BAP_LED_SLOW_BLINK, BAP_LED_SYNC_PULSE } bap_led_t;
 
@@ -41,6 +45,12 @@ typedef struct {
     uint8_t battery;
     uint16_t free_minutes;
     uint32_t clock_minute;  // unix / 60；未對時為 0
+    bool can_play;          // 資訊頁：有錄音可以試聽（觸控會播放）
+    uint32_t play_session;  // 播放中：段號
+    uint32_t play_seconds;  // 播放中：這段的長度
+    bool play_paused;
+    uint16_t play_index;    // 播放中：第幾段（1 = 最新）
+    uint16_t play_count;    // 播放中：裝置上共幾段（未同步 + 已同步保留）
 } bap_ui_t;
 
 typedef struct {
@@ -66,6 +76,14 @@ typedef struct {
     /// 開始 / 停止音訊擷取（開始時重設 Opus 編碼器）。之後每 20 ms 呼叫 bap_device_push_frame()。
     void (*recording_changed)(void *ctx, bool recording);
     void (*ui_changed)(void *ctx, const bap_ui_t *ui);
+    /// 本機試聽（ADR 0010）：從 path（.baf）解碼播放 frames 個 frame。回 false = 無法播放。
+    /// 播完（不是被 play_stop 停掉）要呼叫 bap_device_play_finished()。
+    bool (*play_start)(void *ctx, const char *path, uint32_t frames);
+    void (*play_stop)(void *ctx);
+    /// 暫停 / 繼續目前這段（停在原位，不關檔）。
+    void (*play_pause)(void *ctx, bool paused);
+    /// 進入 / 離開待機（開機中、沒在錄音 / 播放 / 傳檔 / 補傳）。韌體據此切換省電設定（ADR 0011）。
+    void (*standby_changed)(void *ctx, bool standby);
     /// 長按關機（韌體進 deep sleep、停止廣播）。
     void (*power_off)(void *ctx);
     void (*log)(void *ctx, const char *msg);
@@ -80,7 +98,9 @@ typedef struct {
     uint32_t marker_min_interval_ms;
     uint32_t info_page_ms;
     uint32_t bytes_per_minute;  // 估算剩餘分鐘數用
-    int max_files;              // 最多記幾段未同步的錄音
+    int max_files;              // 最多記幾段未同步的錄音；已同步保留的段也最多這麼多
+    uint64_t min_free_bytes;    // 剩餘空間低於此值時，從最舊的已同步段開始刪（ADR 0010）
+    uint32_t auto_off_ms;       // 待機且沒有連線滿這麼久就自動關機；0 = 不自動關機（ADR 0011）
 } bap_device_config_t;
 
 typedef struct bap_device bap_device_t;
@@ -103,12 +123,20 @@ void bap_device_poll(bap_device_t *dev);
 // 實體輸入（按住時間的判斷由韌體的按鍵驅動完成）
 void bap_device_short_press(bap_device_t *dev);
 void bap_device_long_press(bap_device_t *dev);
+/// 觸控（不分區，等於 BAP_TOUCH_CENTER）。
 void bap_device_touch(bap_device_t *dev);
+void bap_device_touch_at(bap_device_t *dev, bap_touch_zone_t zone);
+/// 試聽播完（韌體的播放 task 讀到檔尾）：自動接著播下一段（較舊），沒有了就回待機。
+void bap_device_play_finished(bap_device_t *dev);
 /// 低電量 / 儲存錯誤等自動停止。
 void bap_device_auto_stop(bap_device_t *dev, bap_stop_reason_t reason);
 
 // 唯讀狀態
 bool bap_device_recording(const bap_device_t *dev);
+bool bap_device_playing(const bap_device_t *dev);
+bool bap_device_standby(const bap_device_t *dev);
+/// 已同步、保留在裝置上供試聽的段數。
+int bap_device_kept(const bap_device_t *dev);
 uint32_t bap_device_current_session(const bap_device_t *dev);
 int bap_device_unsynced(const bap_device_t *dev);
 void bap_device_snapshot(const bap_device_t *dev, bap_status_t *out);

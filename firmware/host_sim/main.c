@@ -1,11 +1,15 @@
 // bap_devsim：在 Mac / Linux 上執行韌體的裝置邏輯（bap_device），用 stdin / stdout 代替 BLE。
 // Swift 的 CFirmwareSelfTests 以此執行 ProtocolSelfTest，板子到貨前就驗證 C 實作符合協定 v0.2。
 //
-// 用法：bap_devsim <錄音資料夾> [mtu]
+// 用法：bap_devsim <錄音資料夾> [mtu] [自動關機 ms]
 // 訊框（雙向）：[type u8][len u16 LE][payload]
 //   輸入：'C' Control 寫入、'S' 訂閱（payload 1 byte：0/1）、'M' MTU（u16）、
-//         'P' PWR 短按、'L' PWR 長按、'T' 觸控、'Q' 結束
-//   輸出：'A' Audio notify、'F' File notify、'T' Status notify、'G' log（UTF-8）、'U' 畫面（screen,led,minutes）
+//         'P' PWR 短按、'L' PWR 長按、'T' 觸控（payload 可省略；1 byte = bap_touch_zone_t）、'Q' 結束、
+//         'E' 試聽播完（模擬播放 task 讀到檔尾）、'B' 設定剩餘空間（u64 LE bytes）
+//   輸出：'A' Audio notify、'F' File notify、'T' Status notify、'G' log（UTF-8）、
+//         'U' 畫面（screen, led, minutes, can_play, play_session u32 LE, play_paused, play_index u16 LE, play_count u16 LE）、
+//         'W' 待機（1 byte：0/1）、
+//         'Y' 試聽（start：1, frames u32 LE, 路徑 UTF-8；stop：0；暫停 / 繼續：2, paused）
 // 音訊：錄音中每 20 ms 產生一個假的 Opus frame（長度 30–94 bytes，內容由 seq 決定，可重現）。
 #include <errno.h>
 #include <stdio.h>
@@ -91,15 +95,46 @@ static void save_next(void *c, uint32_t v) {
     }
 }
 
-static uint64_t free_bytes(void *c) { (void)c; return 600ull * 190000; }  // 約 600 分鐘
+static uint64_t g_free_bytes = 600ull * 190000;  // 約 600 分鐘；'B' 可改（測回收）
+static uint64_t free_bytes(void *c) { (void)c; return g_free_bytes; }
 static void power_info(void *c, uint8_t *b, bool *chg) { (void)c; *b = 87; *chg = false; }
 static void recording_changed(void *c, bool on) { (void)c; g_capturing = on; g_frame_seq = 0; }
 static void ui_changed(void *c, const bap_ui_t *u) {
     (void)c;
-    uint8_t b[3] = {(uint8_t)u->screen, (uint8_t)u->led, (uint8_t)u->minutes};
-    out('U', b, 3);
+    uint32_t ps = u->play_session;
+    uint8_t b[13] = {(uint8_t)u->screen, (uint8_t)u->led, (uint8_t)u->minutes, u->can_play,
+                     (uint8_t)ps, (uint8_t)(ps >> 8), (uint8_t)(ps >> 16), (uint8_t)(ps >> 24),
+                     u->play_paused, (uint8_t)u->play_index, (uint8_t)(u->play_index >> 8),
+                     (uint8_t)u->play_count, (uint8_t)(u->play_count >> 8)};
+    out('U', b, sizeof b);
+}
+static bool play_start(void *c, const char *path, uint32_t frames) {
+    (void)c;
+    uint8_t b[600];
+    size_t n = strlen(path);
+    if (n > sizeof b - 5) return false;
+    b[0] = 1;
+    for (int i = 0; i < 4; i++) b[1 + i] = (uint8_t)(frames >> (8 * i));
+    memcpy(b + 5, path, n);
+    out('Y', b, 5 + n);
+    return true;
+}
+static void play_stop(void *c) {
+    (void)c;
+    uint8_t b = 0;
+    out('Y', &b, 1);
+}
+static void play_pause(void *c, bool paused) {
+    (void)c;
+    uint8_t b[2] = {2, paused};
+    out('Y', b, 2);
 }
 static void power_off(void *c) { (void)c; }
+static void standby_changed(void *c, bool on) {
+    (void)c;
+    uint8_t b = on;
+    out('W', &b, 1);
+}
 static void log_msg(void *c, const char *m) { (void)c; out('G', (const uint8_t *)m, strlen(m)); }
 
 /// 假的 Opus frame：長度與內容都由 seq 決定（Swift 端比對即時 / 補傳 / 檔案三者相同）。
@@ -133,7 +168,14 @@ static void handle_input(bap_device_t *dev, bool *quit) {
         case 'M': if (n >= 2) g_mtu = p[0] | (p[1] << 8); break;
         case 'P': bap_device_short_press(dev); break;
         case 'L': bap_device_long_press(dev); break;
-        case 'T': bap_device_touch(dev); break;
+        case 'T': bap_device_touch_at(dev, n > 0 ? (bap_touch_zone_t)p[0] : BAP_TOUCH_CENTER); break;
+        case 'E': bap_device_play_finished(dev); break;
+        case 'B':
+            if (n >= 8) {
+                g_free_bytes = 0;
+                for (int i = 7; i >= 0; i--) g_free_bytes = (g_free_bytes << 8) | p[i];
+            }
+            break;
         case 'Q': *quit = true; break;
         default: break;
         }
@@ -145,7 +187,7 @@ static void handle_input(bap_device_t *dev, bool *quit) {
 
 int main(int argc, char **argv) {
     if (argc < 2) {
-        fprintf(stderr, "用法：%s <錄音資料夾> [mtu]\n", argv[0]);
+        fprintf(stderr, "用法：%s <錄音資料夾> [mtu] [自動關機 ms]\n", argv[0]);
         return 2;
     }
     snprintf(g_dir, sizeof g_dir, "%s", argv[1]);
@@ -156,11 +198,13 @@ int main(int argc, char **argv) {
     bap_device_config_default(&cfg);
     cfg.firmware = "host-sim-0.1";
     cfg.storage_dir = g_dir;
+    if (argc > 3) cfg.auto_off_ms = (uint32_t)atol(argv[3]);
     bap_device_ops_t ops = {
         .send_audio = send_audio, .send_file = send_file, .send_status = send_status, .max_notify = max_notify,
         .now_ms = now_ms, .unix_now = unix_now, .set_unix = set_unix, .load_next_session = load_next,
         .save_next_session = save_next, .free_bytes = free_bytes, .power_info = power_info,
         .recording_changed = recording_changed, .ui_changed = ui_changed, .power_off = power_off, .log = log_msg,
+        .play_start = play_start, .play_stop = play_stop, .play_pause = play_pause, .standby_changed = standby_changed,
     };
     bap_device_t *dev = bap_device_create(&cfg, &ops);
     if (!dev) return 1;

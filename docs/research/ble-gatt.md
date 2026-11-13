@@ -153,6 +153,7 @@ UUID 以 `uuidgen` 產生（2026-11-06）。
 - 收到 `readFile` 的成功回應後，裝置依序送出 `[offset, offset + length)`；App 依 offset 寫入，收滿 length 即完成。
 - **續傳**：斷線後 App 以已收到的 bytes 作為新的 offset 再送 `readFile`。
 - **確認**：收完整個檔案後 App 算 CRC32，與 FileEntry 的 `crc32` 相同才送 `deleteFile`。不同就整檔重讀。
+- `deleteFile` 的意義是「App 已收妥，裝置可以釋放」。裝置可以先保留這段供本機試聽，空間不夠時才真的刪（ADR 0010）。對 App 而言，送出後這段就等於不存在：之後的 `listFiles` 不會列出，其他指令都回 `not_found`。
 - App 端實作（`FileSyncClient`，P3）的規則，韌體要配合：
   - 分塊必須連續（`offset` = 已收到的 bytes），不連續的直接丟掉，並**立刻**從已收到的 offset 重送 `readFile`（取代舊的傳輸）；送出重讀後、收到回應前，不重複要求。
   - 裝置傳完時送出狀態快照（flags bit2 = 0）；若 App 還沒收滿，代表最後幾塊遺失，立刻重讀。3 s 沒有進度也會重讀。

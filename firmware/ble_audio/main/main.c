@@ -6,12 +6,16 @@
 #include <sys/time.h>
 
 #include "audio.h"
+#include "driver/gpio.h"
 #include "bap_device.h"
 #include "ble.h"
 #include "board.h"
 #include "display.h"
+#include "power.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_sleep.h"
+#include "esp_system.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
@@ -24,8 +28,9 @@ static const char *TAG = "main";
 #define FIRMWARE "esp32-0.1.0"
 #define DEVICE_NAME "BLEAudio"
 #define POLL_MS 10
+#define STANDBY_POLL_MS 1000  // 待機時 device task 最多每秒醒一次（資訊頁逾時、時鐘分鐘、自動關機都夠用）
 
-typedef enum { EV_CONTROL, EV_SUBSCRIBED, EV_FRAME, EV_KEY_SHORT, EV_KEY_LONG, EV_TOUCH } ev_type_t;
+typedef enum { EV_CONTROL, EV_SUBSCRIBED, EV_FRAME, EV_KEY_SHORT, EV_KEY_LONG, EV_TOUCH, EV_PLAY_DONE } ev_type_t;
 
 typedef struct {
     uint8_t type;
@@ -54,7 +59,17 @@ static void on_subscribed(bool on) {
 static void on_mtu(uint16_t mtu) { (void)mtu; }  // bap_device 每次送之前都會問 max_notify
 static void on_frame(const uint8_t *f, size_t n) { post(EV_FRAME, f, n, pdMS_TO_TICKS(20)); }
 static void on_key(key_event_t k) { post(k == KEY_SHORT ? EV_KEY_SHORT : EV_KEY_LONG, NULL, 0, portMAX_DELAY); }
-static void on_touch(void) { post(EV_TOUCH, NULL, 0, 0); }
+static void on_touch(int x, int y) {
+    uint8_t zone = BAP_TOUCH_CENTER;
+    if (x >= 0) {
+        int v = TOUCH_ZONE_AXIS_X ? x : y;
+        if (TOUCH_ZONE_FLIP) v = 199 - v;
+        zone = v < 67 ? BAP_TOUCH_LEFT : v >= 133 ? BAP_TOUCH_RIGHT : BAP_TOUCH_CENTER;
+    }
+    ESP_LOGI(TAG, "觸控 (%d, %d) → %s", x, y, zone == BAP_TOUCH_LEFT ? "左" : zone == BAP_TOUCH_RIGHT ? "右" : "中");
+    post(EV_TOUCH, &zone, 1, 0);
+}
+static void on_play_done(uint32_t token) { post(EV_PLAY_DONE, (const uint8_t *)&token, sizeof token, portMAX_DELAY); }
 
 // ---------------------------------------------------------------- bap_device ops
 
@@ -110,12 +125,26 @@ static void op_power_info(void *c, uint8_t *bat, bool *chg) {
 }
 
 static void op_recording_changed(void *c, bool on) { (void)c; audio_set_capturing(on); }
+static uint32_t s_play_token;  // 只在 device task 上讀寫
+static bool op_play_start(void *c, const char *path, uint32_t frames) {
+    (void)c;
+    return audio_play_start(path, frames, ++s_play_token);
+}
+static void op_play_stop(void *c) { (void)c; audio_play_stop(); }
+static void op_play_pause(void *c, bool paused) { (void)c; audio_play_pause(paused); }
+static volatile bool s_standby;
+static void op_standby_changed(void *c, bool on) {  // 在 device task 上呼叫
+    (void)c;
+    s_standby = on;
+    power_set_standby(on);
+    ble_set_low_power(on);
+}
 
 static void op_ui_changed(void *c, const bap_ui_t *u) {
     (void)c;
     s_led = u->led;
     display_update(u);
-    static const char *names[] = {"關機", "待機", "錄音中", "同步中", "資訊"};
+    static const char *names[] = {"關機", "待機", "錄音中", "同步中", "資訊", "播放中"};
     ESP_LOGI(TAG, "畫面：%s・%u 分・標記 %u・未同步 %u・%s%s", names[u->screen], (unsigned)u->minutes, u->markers,
              u->unsynced, u->connected ? "已連線" : "未連線", u->offline ? "（離線錄音）" : "");
 }
@@ -153,16 +182,24 @@ static void device_task(void *arg) {
     (void)arg;
     event_t e;
     int64_t next_poll = esp_timer_get_time();
-    uint32_t last_stats = 0;
+    uint32_t last_stats = 0, last_sleep_log = 0;
     for (;;) {
-        if (xQueueReceive(s_queue, &e, pdMS_TO_TICKS(POLL_MS)) == pdTRUE) {
+        int64_t wait_us = next_poll - esp_timer_get_time();
+        TickType_t wait = wait_us <= 0 ? 0 : pdMS_TO_TICKS((wait_us + 999) / 1000);
+        if (xQueueReceive(s_queue, &e, wait ? wait : 1) == pdTRUE) {
             switch (e.type) {
             case EV_CONTROL: bap_device_handle_control(s_dev, e.data, e.len); break;
             case EV_SUBSCRIBED: bap_device_set_subscribed(s_dev, e.data[0]); break;
             case EV_FRAME: bap_device_push_frame(s_dev, e.data, e.len); break;
             case EV_KEY_SHORT: bap_device_short_press(s_dev); break;
             case EV_KEY_LONG: bap_device_long_press(s_dev); break;
-            case EV_TOUCH: bap_device_touch(s_dev); break;
+            case EV_TOUCH: bap_device_touch_at(s_dev, (bap_touch_zone_t)e.data[0]); break;
+            case EV_PLAY_DONE: {
+                uint32_t token;
+                memcpy(&token, e.data, sizeof token);
+                if (token == s_play_token) bap_device_play_finished(s_dev);  // 換段前剛好播完的舊段不算
+                break;
+            }
             }
         }
         int64_t now = esp_timer_get_time();
@@ -180,13 +217,27 @@ static void device_task(void *arg) {
                          (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
                 last_stats = ms;
             }
-            next_poll = now + POLL_MS * 1000;
+            if (!s_standby) {
+                last_sleep_log = ms;
+                power_sleep_percent();  // 重設統計窗：只算待機期間
+            } else if (ms - last_sleep_log >= 60000) {
+                ESP_LOGI(TAG, "待機省電：過去 %u 秒輕睡眠 %u%%", (unsigned)((ms - last_sleep_log) / 1000),
+                         power_sleep_percent());
+                last_sleep_log = ms;
+            }
+            next_poll = now + (s_standby ? STANDBY_POLL_MS : POLL_MS) * 1000;
         }
     }
 }
 
 void app_main(void) {
     board_power_init();
+    esp_reset_reason_t rr = esp_reset_reason();
+    esp_sleep_wakeup_cause_t wc = esp_sleep_get_wakeup_cause();
+    ESP_LOGI(TAG, "開機原因：reset=%d%s", (int)rr,
+             rr == ESP_RST_DEEPSLEEP ? (wc == ESP_SLEEP_WAKEUP_EXT0 ? "（deep sleep 被 PWR 喚醒）" : "（deep sleep 喚醒）")
+             : rr == ESP_RST_POWERON ? "（上電）" : "");
+    power_init();  // 先鎖全速；bap_device 回報待機後才放開
     esp_err_t err = nvs_flash_init();
     if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
         nvs_flash_erase();
@@ -207,7 +258,8 @@ void app_main(void) {
         .max_notify = op_max_notify, .now_ms = op_now_ms, .unix_now = op_unix_now, .set_unix = op_set_unix,
         .load_next_session = op_load_next, .save_next_session = op_save_next, .free_bytes = op_free_bytes,
         .power_info = op_power_info, .recording_changed = op_recording_changed, .ui_changed = op_ui_changed,
-        .power_off = op_power_off, .log = op_log,
+        .power_off = op_power_off, .log = op_log, .play_start = op_play_start, .play_stop = op_play_stop,
+        .play_pause = op_play_pause, .standby_changed = op_standby_changed,
     };
     s_dev = bap_device_create(&cfg, &ops);
     if (!s_dev) {
@@ -215,7 +267,9 @@ void app_main(void) {
         return;
     }
     refresh_status_value();
+    audio_set_play_done(on_play_done);
     if (!audio_init(on_frame)) ESP_LOGE(TAG, "音訊初始化失敗");
+    gpio_sleep_sel_dis(PIN_PA_CTRL);  // codec_board 重新設定過功放腳：輕睡眠時保持低（關），不要浮接
 
     xTaskCreatePinnedToCore(device_task, "device", 8192, NULL, 7, NULL, 0);
     ble_callbacks_t cb = {.control = on_control, .subscribed = on_subscribed, .mtu = on_mtu};

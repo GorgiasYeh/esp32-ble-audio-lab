@@ -11,9 +11,11 @@
 // 每段錄音在 storage_dir 下有三個檔（8.3 檔名，FAT 不開 LFN 也能用）：
 //   NNNNNNNN.BAF  錄音（ble-gatt.md「.baf」）
 //   NNNNNNNN.MRK  標記（u32 frame 陣列，每加一個就寫入，斷電也留得住）
-//   NNNNNNNN.INF  結束時寫入的摘要（下面 inf_t）；開機時沒有 .INF 的 .BAF 視為斷電中斷，重新掃描補上
+//   NNNNNNNN.INF  結束時寫入的摘要（write_inf）；開機時沒有 .INF 的 .BAF 視為斷電中斷，重新掃描補上
+// App 送 deleteFile 後不立刻刪，而是在 .INF 的 flags 標為已同步，保留供本機試聽，空間不夠才刪（ADR 0010）。
 #define INF_MAGIC "BAI1"
 #define INF_SIZE 28
+#define INF_SYNCED 0x0001  // .INF offset 26 的 flags（舊檔為 0 = 未同步）
 #define MAX_NOTIFY_CAP 512  // MTU 515 − 3
 #define PATH_CAP 256
 #define SLOT_SIZE (BAP_STREAM_HEADER_SIZE + 1 + 255)
@@ -60,8 +62,17 @@ struct bap_device {
     bool powered, subscribed;
     uint8_t last_source;
     uint32_t next_session;
-    stored_t *stored;
+    stored_t *stored;  // 未同步（App 看得到的）
     int nstored;
+    stored_t *kept;    // 已同步、保留供試聽（App 看不到）；依 session 遞增
+    int nkept;
+    struct {
+        bool active, paused;
+        uint32_t session, frames;
+    } play;
+    uint32_t last_reclaim_ms;
+    bool standby, standby_valid;
+    uint32_t standby_since_ms;  // 待機計時起點：進入待機、按鍵 / 觸控、連線狀態改變時重設
     recording_t rec;
     transfer_t xfer;
     resend_t rs;
@@ -170,7 +181,22 @@ static void respond_u32(bap_device_t *d, uint8_t op, uint8_t req, uint32_t v) {
 
 // ---------------------------------------------------------------- 畫面
 
+static bool compute_standby(const bap_device_t *d) {
+    return d->powered && !d->rec.active && !d->play.active && !d->xfer.active && !d->rs.active;
+}
+
+/// 待機狀態有變就通知韌體。每次畫面更新前檢查（狀態改變的地方都會呼叫 render）。
+static void update_standby(bap_device_t *d) {
+    bool s = compute_standby(d);
+    if (d->standby_valid && s == d->standby) return;
+    d->standby = s;
+    d->standby_valid = true;
+    if (s) d->standby_since_ms = now_ms(d);
+    if (d->ops.standby_changed) d->ops.standby_changed(d->ops.ctx, s);
+}
+
 static void render(bap_device_t *d, bool force) {
+    update_standby(d);
     bap_ui_t u;
     memset(&u, 0, sizeof u);
     bool chg;
@@ -187,6 +213,17 @@ static void render(bap_device_t *d, bool force) {
         u.markers = d->rec.nmarkers;
         u.offline = !d->subscribed;
         u.led = d->subscribed ? BAP_LED_ON : BAP_LED_SLOW_BLINK;
+    } else if (d->play.active) {
+        u.screen = BAP_SCREEN_PLAYING;
+        u.play_session = d->play.session;
+        u.play_seconds = d->play.frames * BAP_FRAME_MS / 1000;
+        u.play_paused = d->play.paused;
+        u.play_count = (uint16_t)(d->nstored + d->nkept);
+        uint16_t idx = 0;  // 新到舊的位置：比目前這段新（或就是它）的有幾段
+        for (int i = 0; i < d->nstored; i++) idx += d->stored[i].session >= d->play.session;
+        for (int i = 0; i < d->nkept; i++) idx += d->kept[i].session >= d->play.session;
+        u.play_index = idx;
+        u.led = BAP_LED_OFF;
     } else if (d->xfer.active) {
         u.screen = BAP_SCREEN_SYNCING;
         uint32_t pct = d->xfer.total ? d->xfer.next * 100 / d->xfer.total : 100;
@@ -195,6 +232,7 @@ static void render(bap_device_t *d, bool force) {
     } else if (d->showing_info) {
         u.screen = BAP_SCREEN_INFO;
         u.free_minutes = free_minutes(d);
+        u.can_play = d->nstored + d->nkept > 0;
         u.led = BAP_LED_OFF;
     } else {
         u.screen = BAP_SCREEN_IDLE;
@@ -208,7 +246,7 @@ static void render(bap_device_t *d, bool force) {
 
 // ---------------------------------------------------------------- 儲存
 
-static bool write_inf(bap_device_t *d, const stored_t *s) {
+static bool write_inf(bap_device_t *d, const stored_t *s, uint16_t flags) {
     char p[PATH_CAP];
     path_for(d, s->session, "INF", p, sizeof p);
     uint8_t b[INF_SIZE];
@@ -221,7 +259,7 @@ static bool write_inf(bap_device_t *d, const stored_t *s) {
     bap_put_u32(&w, s->size);
     bap_put_u32(&w, s->crc32);
     bap_put_u16(&w, s->markers);
-    bap_put_u16(&w, 0);
+    bap_put_u16(&w, flags);
     FILE *f = fopen(p, "wb");
     if (!f) return false;
     bool ok = fwrite(b, 1, sizeof b, f) == sizeof b;
@@ -229,7 +267,7 @@ static bool write_inf(bap_device_t *d, const stored_t *s) {
     return ok;
 }
 
-static bool read_inf(bap_device_t *d, uint32_t session, stored_t *s) {
+static bool read_inf(bap_device_t *d, uint32_t session, stored_t *s, uint16_t *flags) {
     char p[PATH_CAP];
     path_for(d, session, "INF", p, sizeof p);
     FILE *f = fopen(p, "rb");
@@ -244,6 +282,7 @@ static bool read_inf(bap_device_t *d, uint32_t session, stored_t *s) {
     s->size = bap_get_u32(b + 16);
     s->crc32 = bap_get_u32(b + 20);
     s->markers = bap_get_u16(b + 24);
+    *flags = bap_get_u16(b + 26);
     return s->session == session;
 }
 
@@ -282,13 +321,15 @@ static bool recover(bap_device_t *d, uint32_t session, stored_t *s) {
     s->crc32 = crc;
     s->markers = (uint16_t)(file_size(p) / 4);
     logf_(d, "恢復 session=%u：%u frames（上次沒有正常結束）", (unsigned)session, (unsigned)frames);
-    return write_inf(d, s);
+    return write_inf(d, s, 0);
 }
 
 static int cmp_stored(const void *a, const void *b) {
     uint32_t x = ((const stored_t *)a)->session, y = ((const stored_t *)b)->session;
     return x < y ? -1 : x > y;
 }
+
+static bool remove_files(bap_device_t *d, uint32_t session);
 
 static void scan_storage(bap_device_t *d) {
     d->nstored = 0;
@@ -304,12 +345,70 @@ static void scan_storage(bap_device_t *d) {
         if (sscanf(e->d_name, "%8X.%3s", &session, ext) != 2 || strlen(e->d_name) != 12) continue;
         if (strcmp(ext, "BAF") != 0 && strcmp(ext, "baf") != 0) continue;
         stored_t s;
-        if (!read_inf(d, session, &s) && !recover(d, session, &s)) continue;
-        d->stored[d->nstored++] = s;
+        uint16_t flags = 0;
+        if (!read_inf(d, session, &s, &flags) && !recover(d, session, &s)) continue;
+        if (flags & INF_SYNCED) {
+            if (d->nkept < d->cfg.max_files) d->kept[d->nkept++] = s;
+            else remove_files(d, session);  // 已同步、App 已有，保留數超過就直接釋放
+        } else {
+            d->stored[d->nstored++] = s;
+        }
         if (session >= d->next_session) d->next_session = session + 1;
     }
     closedir(dir);
     qsort(d->stored, (size_t)d->nstored, sizeof(stored_t), cmp_stored);
+    qsort(d->kept, (size_t)d->nkept, sizeof(stored_t), cmp_stored);
+}
+
+// ---------------------------------------------------------------- 已同步段的保留與回收（ADR 0010）
+
+static bool remove_files(bap_device_t *d, uint32_t session) {
+    char p[PATH_CAP];
+    const char *exts[] = {"BAF", "MRK", "INF"};
+    bool ok = true;
+    for (int k = 0; k < 3; k++) {
+        path_for(d, session, exts[k], p, sizeof p);
+        if (remove(p) != 0 && k == 0) ok = false;
+    }
+    return ok;
+}
+
+static void drop_kept(bap_device_t *d, int i, const char *why) {
+    uint32_t session = d->kept[i].session;
+    remove_files(d, session);
+    memmove(&d->kept[i], &d->kept[i + 1], (size_t)(d->nkept - i - 1) * sizeof(stored_t));
+    d->nkept--;
+    logf_(d, "釋放已同步 session=%u（%s）", (unsigned)session, why);
+}
+
+/// 最舊、而且不是正在播放的已同步段；沒有回 -1。
+static int oldest_droppable(bap_device_t *d) {
+    for (int i = 0; i < d->nkept; i++)
+        if (!(d->play.active && d->kept[i].session == d->play.session)) return i;
+    return -1;
+}
+
+/// 剩餘空間不夠時，從最舊的已同步段開始刪。
+static void reclaim(bap_device_t *d) {
+    d->last_reclaim_ms = now_ms(d);
+    if (!d->ops.free_bytes || !d->cfg.min_free_bytes) return;
+    int i;
+    while (d->ops.free_bytes(d->ops.ctx) < d->cfg.min_free_bytes && (i = oldest_droppable(d)) >= 0)
+        drop_kept(d, i, "空間不足");
+}
+
+/// 加進 kept（保持 session 遞增）；滿了先刪最舊的。
+static void add_kept(bap_device_t *d, const stored_t *s) {
+    if (d->nkept == d->cfg.max_files) {
+        int i = oldest_droppable(d);
+        if (i < 0) return;
+        drop_kept(d, i, "保留段數已滿");
+    }
+    int at = d->nkept;
+    while (at > 0 && d->kept[at - 1].session > s->session) at--;
+    memmove(&d->kept[at + 1], &d->kept[at], (size_t)(d->nkept - at) * sizeof(stored_t));
+    d->kept[at] = *s;
+    d->nkept++;
 }
 
 static bool read_markers(bap_device_t *d, uint32_t session, uint32_t **out, uint16_t *n) {
@@ -470,7 +569,11 @@ static void close_recording_files(recording_t *r) {
     memset(r, 0, sizeof *r);
 }
 
+static void stop_playback(bap_device_t *d, const char *why);
+
 static bap_result_t start_recording(bap_device_t *d, bap_source_t src) {
+    stop_playback(d, "開始錄音");  // 喇叭聲會被麥克風收進去，而且 I2S 共用
+    reclaim(d);
     if (d->nstored >= d->cfg.max_files) return BAP_RES_NO_SPACE;
     uint32_t session = d->next_session;
     char p[PATH_CAP];
@@ -533,7 +636,7 @@ static void stop_recording(bap_device_t *d, bap_source_t src, bap_stop_reason_t 
     stored_t s = {r->session, r->start_unix, r->frames, r->size, r->crc, r->nmarkers};
     bool ok = fflush(r->fp) == 0;
     close_recording_files(r);
-    ok = write_inf(d, &s) && ok;
+    ok = write_inf(d, &s, 0) && ok;
     if (!ok) logf_(d, "寫入 session=%u 摘要失敗", (unsigned)s.session);
     if (d->nstored < d->cfg.max_files) d->stored[d->nstored++] = s;
     d->last_source = (uint8_t)src;
@@ -542,6 +645,7 @@ static void stop_recording(bap_device_t *d, bap_source_t src, bap_stop_reason_t 
     send_msg(d, b, bap_msg_session_stopped(b, sizeof b, s.session, s.frames, reason, src));
     send_status(d);
     render(d, false);
+    reclaim(d);
 }
 
 static void add_marker(bap_device_t *d, bap_source_t src) {
@@ -717,17 +821,14 @@ static void handle_delete(bap_device_t *d, const bap_cmd_t *c) {
     if (i < 0) return respond(d, c->opcode, c->req_id, BAP_RES_NOT_FOUND);
     if (d->xfer.active && d->xfer.session == session) cancel_transfer(d, "刪除");
     if (d->rs.active && d->rs.session == session) cancel_resend(d, "刪除");
-    char p[PATH_CAP];
-    const char *exts[] = {"BAF", "MRK", "INF"};
-    bool ok = true;
-    for (int k = 0; k < 3; k++) {
-        path_for(d, session, exts[k], p, sizeof p);
-        if (remove(p) != 0 && k == 0) ok = false;
-    }
-    if (!ok) return respond(d, c->opcode, c->req_id, BAP_RES_STORAGE_ERROR);
+    // 標為已同步、保留供試聽（ADR 0010）；標不上就照舊直接刪
+    stored_t s = d->stored[i];
+    bool kept = write_inf(d, &s, INF_SYNCED);
+    if (!kept && !remove_files(d, session)) return respond(d, c->opcode, c->req_id, BAP_RES_STORAGE_ERROR);
     memmove(&d->stored[i], &d->stored[i + 1], (size_t)(d->nstored - i - 1) * sizeof(stored_t));
     d->nstored--;
-    logf_(d, "刪除 session=%u（App 已確認）", (unsigned)session);
+    if (kept) add_kept(d, &s);
+    logf_(d, "刪除 session=%u（App 已確認；%s）", (unsigned)session, kept ? "保留供試聽" : "已刪檔");
     respond(d, c->opcode, c->req_id, BAP_RES_OK);
     send_status(d);
     render(d, false);
@@ -834,9 +935,103 @@ void bap_device_handle_control(bap_device_t *d, const uint8_t *data, size_t len)
 
 // ---------------------------------------------------------------- 傳輸層、輸入、週期
 
+// ---------------------------------------------------------------- 本機試聽（ADR 0010）
+
+// 播放清單 = 未同步 + 已同步保留，依 session 由新到舊（與 App 清單同順序）。
+// 不另存清單：每次用 session 找相鄰的一段，回收或新錄音改變了檔案也不會指到不存在的段。
+
+/// 比 session 舊（older = true）或新的段裡最接近的一段；沒有回 NULL。
+static const stored_t *neighbor(bap_device_t *d, uint32_t session, bool older) {
+    const stored_t *best = NULL;
+    const stored_t *lists[2] = {d->stored, d->kept};
+    int counts[2] = {d->nstored, d->nkept};
+    for (int l = 0; l < 2; l++)
+        for (int i = 0; i < counts[l]; i++) {
+            const stored_t *s = &lists[l][i];
+            if (s->frames == 0) continue;
+            bool ok = older ? s->session < session : s->session > session;
+            if (ok && (!best || (older ? s->session > best->session : s->session < best->session))) best = s;
+        }
+    return best;
+}
+
+/// 最近一段（未同步與已同步裡 session 最大、有內容的）。
+static const stored_t *latest(bap_device_t *d) { return neighbor(d, 0xFFFFFFFFu, true); }
+
+static bool start_playback(bap_device_t *d, const stored_t *s) {
+    if (!s || s->frames == 0 || !d->ops.play_start || d->rec.active) return false;
+    char p[PATH_CAP];
+    path_for(d, s->session, "BAF", p, sizeof p);
+    d->showing_info = false;
+    if (!d->ops.play_start(d->ops.ctx, p, s->frames)) {  // 播放中呼叫 = 換段（韌體會先停掉舊的）
+        logf_(d, "無法播放 session=%u", (unsigned)s->session);
+        if (d->play.active && d->ops.play_stop) d->ops.play_stop(d->ops.ctx);  // 換段失敗：舊的也停掉
+        d->play.active = false;
+        d->play.paused = false;
+        render(d, false);
+        return false;
+    }
+    d->play.active = true;
+    d->play.paused = false;
+    d->play.session = s->session;
+    d->play.frames = s->frames;
+    logf_(d, "播放 session=%u（%u frames）", (unsigned)s->session, (unsigned)s->frames);
+    render(d, false);
+    return true;
+}
+
+static void stop_playback(bap_device_t *d, const char *why) {
+    if (!d->play.active) return;
+    d->play.active = false;
+    d->play.paused = false;
+    if (d->ops.play_stop) d->ops.play_stop(d->ops.ctx);
+    logf_(d, "停止播放 session=%u（%s）", (unsigned)d->play.session, why);
+    render(d, false);
+}
+
+static void toggle_pause(bap_device_t *d) {
+    d->play.paused = !d->play.paused;
+    if (d->ops.play_pause) d->ops.play_pause(d->ops.ctx, d->play.paused);
+    logf_(d, "%s session=%u", d->play.paused ? "暫停" : "繼續", (unsigned)d->play.session);
+    render(d, false);
+}
+
+/// 換段：上一段（較新）到頂就從頭重播這段；下一段（較舊）到底就不動。
+static void skip(bap_device_t *d, bool older) {
+    const stored_t *s = neighbor(d, d->play.session, older);
+    if (!s && !older) {
+        uint32_t cur = d->play.session;
+        s = neighbor(d, cur + 1, true);  // 就是目前這段
+        if (s && s->session != cur) s = NULL;
+    }
+    if (!s) return;
+    logf_(d, "%s", older ? "下一段" : "上一段");
+    start_playback(d, s);
+}
+
+void bap_device_play_finished(bap_device_t *d) {
+    if (!d->play.active) return;
+    logf_(d, "播放完畢 session=%u", (unsigned)d->play.session);
+    const stored_t *next = neighbor(d, d->play.session, true);
+    if (next && start_playback(d, next)) return;
+    d->play.active = false;
+    d->play.paused = false;
+    logf_(d, "全部播完");
+    render(d, false);
+}
+
+static void power_off(bap_device_t *d) {
+    d->powered = false;
+    d->showing_info = false;
+    logf_(d, "關機");
+    render(d, true);
+    if (d->ops.power_off) d->ops.power_off(d->ops.ctx);
+}
+
 void bap_device_set_subscribed(bap_device_t *d, bool subscribed) {
     bool before = d->subscribed;
     d->subscribed = subscribed;
+    d->standby_since_ms = now_ms(d);  // 斷線後重新計時
     if (!subscribed) {
         clear_pending(d);
         cancel_transfer(d, "斷線");
@@ -851,14 +1046,24 @@ void bap_device_transport_ready(bap_device_t *d) { pump(d); }
 void bap_device_poll(bap_device_t *d) {
     pump(d);
     if (d->showing_info && (int32_t)(now_ms(d) - d->info_until_ms) >= 0) d->showing_info = false;
+    if (now_ms(d) - d->last_reclaim_ms >= 60000) reclaim(d);
     render(d, false);  // 只有內容（含時鐘分鐘）變了才會呼叫 ui_changed
+    if (d->standby && !d->subscribed && d->cfg.auto_off_ms && now_ms(d) - d->standby_since_ms >= d->cfg.auto_off_ms) {
+        logf_(d, "待機 %u 秒沒有連線，自動關機", (unsigned)(d->cfg.auto_off_ms / 1000));
+        power_off(d);
+    }
 }
 
 void bap_device_short_press(bap_device_t *d) {
+    d->standby_since_ms = now_ms(d);
     if (!d->powered) {
         d->powered = true;
         logf_(d, "開機");
         render(d, true);
+        return;
+    }
+    if (d->play.active) {  // 退出播放器，不順便開始錄音
+        stop_playback(d, "PWR 退出");
         return;
     }
     if (d->rec.active) return;  // 錄音中短按無作用（防誤觸）
@@ -870,24 +1075,34 @@ void bap_device_short_press(bap_device_t *d) {
 }
 
 void bap_device_long_press(bap_device_t *d) {
+    d->standby_since_ms = now_ms(d);
     if (!d->powered) return;
+    if (d->play.active) {  // 退出播放器，不關機
+        stop_playback(d, "PWR 長按退出");
+        return;
+    }
     if (d->rec.active) {
         stop_recording(d, BAP_SRC_DEVICE, BAP_STOP_USER);
         return;
     }
-    d->powered = false;
-    d->showing_info = false;
-    logf_(d, "關機");
-    render(d, true);
-    if (d->ops.power_off) d->ops.power_off(d->ops.ctx);
+    power_off(d);
 }
 
-void bap_device_touch(bap_device_t *d) {
+void bap_device_touch(bap_device_t *d) { bap_device_touch_at(d, BAP_TOUCH_CENTER); }
+
+void bap_device_touch_at(bap_device_t *d, bap_touch_zone_t zone) {
+    d->standby_since_ms = now_ms(d);
     if (!d->powered) return;
     uint32_t now = now_ms(d);
-    if (d->rec.active) {
+    if (d->play.active) {
+        if (zone == BAP_TOUCH_LEFT) skip(d, false);
+        else if (zone == BAP_TOUCH_RIGHT) skip(d, true);
+        else toggle_pause(d);
+    } else if (d->rec.active) {
         if (d->has_marker_time && now - d->last_marker_ms < d->cfg.marker_min_interval_ms) return;
         add_marker(d, BAP_SRC_DEVICE);
+    } else if (d->showing_info && latest(d)) {
+        start_playback(d, latest(d));
     } else {
         d->showing_info = true;
         d->info_until_ms = now + d->cfg.info_page_ms;
@@ -898,6 +1113,9 @@ void bap_device_touch(bap_device_t *d) {
 bool bap_device_recording(const bap_device_t *d) { return d->rec.active; }
 uint32_t bap_device_current_session(const bap_device_t *d) { return d->rec.active ? d->rec.session : 0; }
 int bap_device_unsynced(const bap_device_t *d) { return d->nstored; }
+bool bap_device_playing(const bap_device_t *d) { return d->play.active; }
+bool bap_device_standby(const bap_device_t *d) { return compute_standby(d); }
+int bap_device_kept(const bap_device_t *d) { return d->nkept; }
 
 // ---------------------------------------------------------------- 建立
 
@@ -912,6 +1130,8 @@ void bap_device_config_default(bap_device_config_t *c) {
     c->info_page_ms = 10000;
     c->bytes_per_minute = 190000;  // 24 kbps Opus + 每 frame 1 byte 長度 ≈ 3.05 KB/s
     c->max_files = 200;
+    c->min_free_bytes = 60ull * c->bytes_per_minute;  // 留一小時的錄音空間
+    c->auto_off_ms = 10 * 60 * 1000;
 }
 
 bap_device_t *bap_device_create(const bap_device_config_t *cfg, const bap_device_ops_t *ops) {
@@ -928,7 +1148,8 @@ bap_device_t *bap_device_create(const bap_device_config_t *cfg, const bap_device
     if (d->cfg.max_files < 1) d->cfg.max_files = 1;
     d->pending = calloc((size_t)d->cfg.pending_limit, sizeof(slot_t));
     d->stored = calloc((size_t)d->cfg.max_files, sizeof(stored_t));
-    if (!d->pending || !d->stored) {
+    d->kept = calloc((size_t)d->cfg.max_files, sizeof(stored_t));
+    if (!d->pending || !d->stored || !d->kept) {
         bap_device_destroy(d);
         return NULL;
     }
@@ -937,7 +1158,9 @@ bap_device_t *bap_device_create(const bap_device_config_t *cfg, const bap_device
     uint32_t saved = ops->load_next_session ? ops->load_next_session(ops->ctx) : 0;
     d->next_session = saved ? saved : cfg->first_session;
     scan_storage(d);  // 編號一定大於現有的檔案（NVS 被清掉也不會重複）
-    logf_(d, "裝置就緒：%d 段未同步，下一段 session=%u", d->nstored, (unsigned)d->next_session);
+    reclaim(d);
+    logf_(d, "裝置就緒：%d 段未同步、%d 段已同步保留，下一段 session=%u", d->nstored, d->nkept,
+          (unsigned)d->next_session);
     render(d, true);
     return d;
 }
@@ -945,9 +1168,11 @@ bap_device_t *bap_device_create(const bap_device_config_t *cfg, const bap_device
 void bap_device_destroy(bap_device_t *d) {
     if (!d) return;
     if (d->rec.active) stop_recording(d, BAP_SRC_DEVICE, BAP_STOP_USER);
+    stop_playback(d, "結束");
     stop_transfer(d);
     if (d->rs.fp) fclose(d->rs.fp);
     free(d->pending);
     free(d->stored);
+    free(d->kept);
     free(d);
 }

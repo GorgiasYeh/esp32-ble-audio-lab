@@ -28,6 +28,10 @@
 // 觸控 FT6336（I2C 0x38，與 ES8311 共用 SDA 47 / SCL 48）
 #define PIN_TP_INT GPIO_NUM_21  // 下降緣
 #define PIN_TP_RST GPIO_NUM_7
+#define TP_I2C_ADDR 0x38
+// 播放器的左右分區用哪一軸、要不要反向（實測決定；開機後觸控會在 log 印座標）
+#define TOUCH_ZONE_AXIS_X 1  // 1 = 用 x、0 = 用 y
+#define TOUCH_ZONE_FLIP 0    // 1 = 座標大的是左邊
 
 // LED_G：極性待 E1（假設高 = 亮）
 #define PIN_LED GPIO_NUM_3
@@ -41,7 +45,8 @@
 
 typedef enum { KEY_SHORT, KEY_LONG } key_event_t;
 typedef void (*key_cb_t)(key_event_t ev);
-typedef void (*touch_cb_t)(void);
+/// 觸控：x、y 為 0–199（讀不到座標時都是 -1）。
+typedef void (*touch_cb_t)(int x, int y);
 
 /// 開機第一件事：保持電池供電、開音訊電源、關功放與電子紙電源。
 void board_power_init(void);
@@ -49,7 +54,7 @@ void board_power_init(void);
 void board_power_off(void);
 /// PWR 鍵：短按（放開時 < 1 s）、長按（按住滿 1.5 s 當下）。開機時按住的那一下不算。
 void board_keys_start(key_cb_t cb);
-/// 觸控中斷（只用來判斷「有觸控」；座標讀取待 E1）。
+/// 觸控中斷後從 FT6336 讀第一點座標（I2C 匯流排與 ES8311 共用，要在 audio_init 之後呼叫）。
 void board_touch_start(touch_cb_t cb);
 void board_led_set(bool on);
 /// 掛載 SD 卡並建立 REC_DIR。

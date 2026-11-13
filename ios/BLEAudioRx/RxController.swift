@@ -138,8 +138,8 @@ final class RxController: NSObject, ObservableObject, @unchecked Sendable {
         queue.sync {
             link = makeLink(kind)
             link.delegate = self
-            recorder.deviceName = link.deviceName
         }
+        recorder.deviceName = { [weak self] in self?.link.deviceName ?? "" }  // recorder 只在 queue 上用
         callObserver.setDelegate(self, queue: queue)
         observeAppState()
         startTicker()
@@ -211,7 +211,6 @@ final class RxController: NSObject, ObservableObject, @unchecked Sendable {
             self.link.delegate = nil
             self.link = self.makeLink(kind)
             self.link.delegate = self
-            self.recorder.deviceName = self.link.deviceName
             self.device = nil
             self.deviceInfo = nil
             UserDefaults.standard.set(kind.rawValue, forKey: Self.linkKindKey)

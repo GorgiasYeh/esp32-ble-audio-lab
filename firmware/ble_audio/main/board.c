@@ -2,6 +2,8 @@
 
 #include <sys/stat.h>
 
+#include "codec_init.h"
+#include "driver/i2c_master.h"
 #include "driver/sdmmc_host.h"
 #include "esp_log.h"
 #include "esp_sleep.h"
@@ -21,6 +23,7 @@ static void out_pin(gpio_num_t pin, int level) {
     gpio_config_t c = {.pin_bit_mask = 1ULL << pin, .mode = GPIO_MODE_OUTPUT};
     gpio_config(&c);
     gpio_set_level(pin, level);
+    gpio_sleep_sel_dis(pin);  // 輕睡眠時維持原本的輸出（BAT_Control、電源開關不能浮接；ADR 0011）
 }
 
 void board_power_init(void) {
@@ -29,6 +32,7 @@ void board_power_init(void) {
     out_pin(PIN_PA_CTRL, 0);
     out_pin(PIN_EPD_PWR, 1);  // 先關；display_start() 再開
     out_pin(PIN_LED, 0);
+    gpio_install_isr_service(0);  // 按鍵與觸控共用
 }
 
 void board_power_off(void) {
@@ -38,67 +42,103 @@ void board_power_off(void) {
     vTaskDelay(pdMS_TO_TICKS(50));
     gpio_set_level(PIN_BAT_CONTROL, 0);  // 電池供電：到這裡就斷電
     vTaskDelay(pdMS_TO_TICKS(200));
-    // 還活著 = USB 供電：deep sleep，PWR（低電位）喚醒後重新開機
+    // 還活著 = USB 供電：deep sleep，PWR（低電位）喚醒後重新開機。
+    // 長按 1.5 s 就觸發關機，這時手通常還按著；直接睡會被同一個低電位立刻叫醒，看起來像「關機又開機」。
+    // 所以先等放開（最多 10 s），放開後再等 100 ms 去彈跳。
+    for (int i = 0; i < 1000 && gpio_get_level(PIN_PWR_KEY) == 0; i++) vTaskDelay(pdMS_TO_TICKS(10));
+    vTaskDelay(pdMS_TO_TICKS(100));
+    if (gpio_get_level(PIN_PWR_KEY) == 0) ESP_LOGW(TAG, "PWR 一直按著：deep sleep 會馬上被喚醒");
+    gpio_wakeup_disable(PIN_TP_INT);  // 輕睡眠用的 GPIO 喚醒源；deep sleep 只用 PWR（ext0）
     esp_sleep_enable_ext0_wakeup(PIN_PWR_KEY, 0);
+    ESP_LOGI(TAG, "USB 供電：進入 deep sleep，按 PWR 開機");
     esp_deep_sleep_start();
 }
 
 // ---------------------------------------------------------------- 按鍵
 
 static key_cb_t s_key_cb;
+static TaskHandle_t s_key_task, s_touch_task;
 
+/// 低電位中斷：先關掉中斷（不然按住期間會一直觸發），交給 task 處理。輕睡眠中同一個低電位會喚醒 CPU。
+static void low_level_isr(void *arg) {
+    gpio_num_t pin = (gpio_num_t)(intptr_t)arg;
+    gpio_intr_disable(pin);
+    BaseType_t woke = pdFALSE;
+    vTaskNotifyGiveFromISR(pin == PIN_PWR_KEY ? s_key_task : s_touch_task, &woke);
+    portYIELD_FROM_ISR(woke);
+}
+
+static void low_level_input(gpio_num_t pin, bool pull_up) {
+    gpio_config_t c = {.pin_bit_mask = 1ULL << pin, .mode = GPIO_MODE_INPUT,
+                       .pull_up_en = pull_up ? GPIO_PULLUP_ENABLE : GPIO_PULLUP_DISABLE,
+                       .intr_type = GPIO_INTR_LOW_LEVEL};
+    gpio_config(&c);
+    gpio_intr_disable(pin);
+    gpio_isr_handler_add(pin, low_level_isr, (void *)(intptr_t)pin);
+    gpio_sleep_sel_dis(pin);                       // 睡眠時保留上拉與輸入（不被 GPIO 隔離）
+    gpio_wakeup_enable(pin, GPIO_INTR_LOW_LEVEL);  // 輕睡眠喚醒源（ADR 0011）
+}
+
+/// 沒按的時候不輪詢：等中斷。按下後每 10 ms 看一次，直到放開。
 static void key_task(void *arg) {
     (void)arg;
-    gpio_config_t c = {.pin_bit_mask = 1ULL << PIN_PWR_KEY, .mode = GPIO_MODE_INPUT};
-    gpio_config(&c);
     while (gpio_get_level(PIN_PWR_KEY) == 0) vTaskDelay(pdMS_TO_TICKS(KEY_POLL_MS));  // 開機那一下
-    int held = -1;  // -1 = 沒按
-    bool long_fired = false;
     for (;;) {
-        bool down = gpio_get_level(PIN_PWR_KEY) == 0;
-        if (down) {
-            if (held < 0) {
-                held = 0;
-                long_fired = false;
-            } else {
-                held += KEY_POLL_MS;
-            }
+        gpio_intr_enable(PIN_PWR_KEY);
+        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        int held = 0;
+        bool long_fired = false;
+        while (gpio_get_level(PIN_PWR_KEY) == 0) {
+            vTaskDelay(pdMS_TO_TICKS(KEY_POLL_MS));
+            held += KEY_POLL_MS;
             if (!long_fired && held >= LONG_MS) {
                 long_fired = true;
                 s_key_cb(KEY_LONG);
             }
-        } else if (held >= 0) {
-            if (!long_fired && held >= 2 * KEY_POLL_MS && held < SHORT_MAX_MS) s_key_cb(KEY_SHORT);
-            held = -1;
         }
-        vTaskDelay(pdMS_TO_TICKS(KEY_POLL_MS));
+        if (!long_fired && held >= 2 * KEY_POLL_MS && held < SHORT_MAX_MS) s_key_cb(KEY_SHORT);
     }
 }
 
 void board_keys_start(key_cb_t cb) {
     s_key_cb = cb;
-    xTaskCreatePinnedToCore(key_task, "keys", 3072, NULL, 5, NULL, 1);
+    low_level_input(PIN_PWR_KEY, false);  // 板上已有 10K 上拉
+    xTaskCreatePinnedToCore(key_task, "keys", 3072, NULL, 5, &s_key_task, 1);
 }
 
 // ---------------------------------------------------------------- 觸控
 
 static touch_cb_t s_touch_cb;
-static TaskHandle_t s_touch_task;
+static i2c_master_dev_handle_t s_tp;
 
-static void IRAM_ATTR touch_isr(void *arg) {
-    (void)arg;
-    BaseType_t woke = pdFALSE;
-    vTaskNotifyGiveFromISR(s_touch_task, &woke);
-    portYIELD_FROM_ISR(woke);
+/// 讀第一點座標（照官方 port_ft6336.cpp：0x02 觸點數，0x03 起 4 bytes 為 XH XL YH YL，各取 12 bit）。
+static bool touch_read(int *x, int *y) {
+    if (!s_tp) return false;
+    uint8_t reg = 0x02, n = 0, b[4];
+    if (i2c_master_transmit_receive(s_tp, &reg, 1, &n, 1, 50) != ESP_OK || (n & 0x0F) == 0) return false;
+    reg = 0x03;
+    if (i2c_master_transmit_receive(s_tp, &reg, 1, b, 4, 50) != ESP_OK) return false;
+    *x = ((b[0] & 0x0F) << 8) | b[1];
+    *y = ((b[2] & 0x0F) << 8) | b[3];
+    if (*x > 199) *x = 199;
+    if (*y > 199) *y = 199;
+    return true;
 }
 
 static void touch_task(void *arg) {
     (void)arg;
     TickType_t last = 0;
     for (;;) {
+        gpio_intr_enable(PIN_TP_INT);
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
         TickType_t now = xTaskGetTickCount();
-        if (now - last >= pdMS_TO_TICKS(TOUCH_DEBOUNCE_MS)) s_touch_cb();
+        if (now - last >= pdMS_TO_TICKS(TOUCH_DEBOUNCE_MS)) {
+            int x = -1, y = -1;
+            if (!touch_read(&x, &y)) x = y = -1;
+            s_touch_cb(x, y);
+        }
+        // 等 INT 回到高電位再開中斷（按住時 FT6336 會反覆拉低；300 ms 去彈跳照舊）
+        for (int i = 0; i < 50 && gpio_get_level(PIN_TP_INT) == 0; i++) vTaskDelay(pdMS_TO_TICKS(20));
         last = now;
     }
 }
@@ -112,12 +152,14 @@ void board_touch_start(touch_cb_t cb) {
     vTaskDelay(pdMS_TO_TICKS(100));
     gpio_set_level(PIN_TP_RST, 1);
     vTaskDelay(pdMS_TO_TICKS(100));
+    i2c_master_bus_handle_t bus = get_i2c_bus_handle(0);  // codec_board 建立的匯流排
+    i2c_device_config_t dc = {.dev_addr_length = I2C_ADDR_BIT_LEN_7, .device_address = TP_I2C_ADDR, .scl_speed_hz = 400000};
+    if (!bus || i2c_master_bus_add_device(bus, &dc, &s_tp) != ESP_OK) {
+        s_tp = NULL;
+        ESP_LOGW(TAG, "FT6336 加不進 I2C 匯流排：觸控只能判斷有沒有按，不分區");
+    }
     xTaskCreatePinnedToCore(touch_task, "touch", 3072, NULL, 4, &s_touch_task, 1);
-    gpio_config_t c = {.pin_bit_mask = 1ULL << PIN_TP_INT, .mode = GPIO_MODE_INPUT,
-                       .pull_up_en = GPIO_PULLUP_ENABLE, .intr_type = GPIO_INTR_NEGEDGE};
-    gpio_config(&c);
-    gpio_install_isr_service(0);
-    gpio_isr_handler_add(PIN_TP_INT, touch_isr, NULL);
+    low_level_input(PIN_TP_INT, true);
 }
 
 void board_led_set(bool on) { gpio_set_level(PIN_LED, on ? 1 : 0); }

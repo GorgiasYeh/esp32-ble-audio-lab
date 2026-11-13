@@ -127,6 +127,18 @@ static void hint(uint8_t *fb, const char *s) {
 }
 
 // 大數字 + 小單位，底部對齊（「12分」：數字 72、分 32）
+// 播放器按鈕：下方 70 px 分三格，圖示用實心三角形與長條（字型的符號太細）
+#define BTN_H 70
+#define ICON_W 20
+#define ICON_H 34
+/// 實心三角形：左緣在 x、垂直置中於 cy，寬 ICON_W、高 ICON_H；right = 尖端朝右。
+static void tri(uint8_t *fb, int x, int cy, bool right) {
+    for (int i = 0; i < ICON_W; i++) {
+        int h = (right ? ICON_W - i : i + 1) * ICON_H / ICON_W;
+        rect(fb, x + i, cy - h / 2, 1, h, true);
+    }
+}
+
 #define NUM_H 72
 static void number_with_unit(uint8_t *fb, int y, const char *num, const char *unit) {
     int w = text_w(&epd_font_72, num) + 4 + text_w(&epd_font_32, unit);
@@ -144,10 +156,10 @@ void ui_draw(uint8_t *fb, const bap_ui_t *u, const ui_info_t *info) {
     case BAP_SCREEN_IDLE: {
         status_bar(fb, u, info);
         if (u->unsynced) snprintf(a, sizeof a, "%u 段未同步", u->unsynced);
-        else snprintf(a, sizeof a, "按 PWR 錄音");
+        else snprintf(a, sizeof a, "短按 PWR 錄音");
         line_t l[] = {{&epd_font_72, "待機", 4}, {&epd_font_24, a, 0}};
         center_block(fb, top, bottom, l, 2);
-        hint(fb, "短按 PWR 開始");
+        hint(fb, "長按 PWR 關機省電");  // 待機也耗電：提醒不用時關機
         break;
     }
     case BAP_SCREEN_RECORDING: {
@@ -195,7 +207,33 @@ void ui_draw(uint8_t *fb, const bap_ui_t *u, const ui_info_t *info) {
         text(fb, 8, y, &epd_font_24, a);
         y += 24 + 4;
         text(fb, 8, y, &epd_font_24, info->firmware);
-        hint(fb, "10 秒後返回");
+        hint(fb, u->can_play ? "觸控播放錄音" : "10 秒後返回");
+        break;
+    }
+    case BAP_SCREEN_PLAYING: {
+        status_bar(fb, u, info);
+        // 上半：狀態 + 第幾段；下半：三顆大按鈕，對應觸控的左中右三區
+        const int btn_top = UI_H - BTN_H;
+        snprintf(b, sizeof b, "第 %u / %u 段", u->play_index, u->play_count);
+        line_t l[] = {{&epd_font_32, u->play_paused ? "暫停中" : "▶ 播放中", 6}, {&epd_font_32, b, 0}};
+        center_block(fb, top, btn_top - 2, l, 2);
+        rect(fb, 0, btn_top - 2, UI_W, 2, true);
+        for (int i = 0; i < 3; i++) {
+            int x0 = i * UI_W / 3, w = (i + 1) * UI_W / 3 - x0, cx = x0 + w / 2, cy = btn_top + BTN_H / 2;
+            if (i) rect(fb, x0 - 1, btn_top, 2, BTN_H, true);
+            if (i == 0) {  // 上一段 ◀◀
+                tri(fb, cx - ICON_W, cy, false);
+                tri(fb, cx, cy, false);
+            } else if (i == 2) {  // 下一段 ▶▶
+                tri(fb, cx - ICON_W, cy, true);
+                tri(fb, cx, cy, true);
+            } else if (u->play_paused) {  // 繼續 ▶
+                tri(fb, cx - ICON_W / 2, cy, true);
+            } else {  // 暫停 ❚❚
+                rect(fb, cx - 12, cy - ICON_H / 2, 9, ICON_H, true);
+                rect(fb, cx + 3, cy - ICON_H / 2, 9, ICON_H, true);
+            }
+        }
         break;
     }
     case BAP_SCREEN_OFF: {
