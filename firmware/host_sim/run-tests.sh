@@ -16,7 +16,7 @@ echo "== bap_devsim + 協定自我測試"
 cmake -S "$ROOT/firmware/host_sim" -B "$BUILD" -G Ninja >/dev/null
 cmake --build "$BUILD" >/dev/null
 
-echo "== frame 位置索引（分塊，ADR 0013）"
+echo "== frame 位置索引（分塊，ADR 0014）"
 OFFSETS_TMP="$(mktemp -d)"
 trap 'rm -rf "$OFFSETS_TMP"' EXIT
 "$BUILD/test_offsets_small" "$OFFSETS_TMP/small" 2000

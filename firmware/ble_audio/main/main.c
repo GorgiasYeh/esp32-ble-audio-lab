@@ -178,7 +178,7 @@ static void refresh_status_value(void) {
     ble_set_status_value(b, bap_msg_status(b, sizeof b, &s));
 }
 
-/// 執行中插拔 SD 卡（ADR 0013）：開機只掛載一次，之後在 App 指令、按鍵、觸控之前補掛載 / 偵測拔卡，
+/// 執行中插拔 SD 卡（ADR 0014）：開機只掛載一次，之後在 App 指令、按鍵、觸控之前補掛載 / 偵測拔卡，
 /// 讓「開機後才插卡」也能開始錄音。錄音或播放中檔案開著，不動。
 static void sd_check(void) {
     static bool rescan_pending;
@@ -263,7 +263,7 @@ void app_main(void) {
     }
     ESP_ERROR_CHECK(err);
     display_start(FIRMWARE, DEVICE_NAME);  // 要在 bap_device_create 之前：建立時就會送第一張畫面
-    if (!board_sd_mount()) ESP_LOGW(TAG, "沒有 SD 卡：插卡後的第一個 App 指令 / 按鍵 / 觸控會補掛載（ADR 0013）");
+    if (!board_sd_mount()) ESP_LOGW(TAG, "沒有 SD 卡：插卡後的第一個 App 指令 / 按鍵 / 觸控會補掛載（ADR 0014）");
 
     s_queue = xQueueCreate(64, sizeof(event_t));
     bap_device_config_t cfg;

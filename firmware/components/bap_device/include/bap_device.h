@@ -103,7 +103,7 @@ typedef struct {
     uint32_t auto_off_ms;       // 待機且沒有連線滿這麼久就自動關機；0 = 不自動關機（ADR 0011）
 } bap_device_config_t;
 
-/// 錄音中的 frame 位置索引（補傳用）分塊存放（ADR 0013）：每塊 2^SHIFT 個 u32，只配新塊、不搬舊塊，
+/// 錄音中的 frame 位置索引（補傳用）分塊存放（ADR 0014）：每塊 2^SHIFT 個 u32，只配新塊、不搬舊塊，
 /// 記憶體線性成長、不需要「舊 + 新」同時存在。host 測試用 -DBAP_OFFSET_CHUNK_SHIFT=4 測換塊邊界。
 #ifndef BAP_OFFSET_CHUNK_SHIFT
 #define BAP_OFFSET_CHUNK_SHIFT 16  // 65536 frames ≈ 21.8 分鐘、256 KB 一塊
@@ -138,7 +138,7 @@ void bap_device_play_finished(bap_device_t *dev);
 void bap_device_auto_stop(bap_device_t *dev, bap_stop_reason_t reason);
 
 // 唯讀狀態
-/// 儲存空間換了（執行中插卡 / 拔卡，ADR 0013）：重新掃描 storage_dir、更新狀態與畫面。
+/// 儲存空間換了（執行中插卡 / 拔卡，ADR 0014）：重新掃描 storage_dir、更新狀態與畫面。
 /// 錄音、播放、傳檔、補傳中不掃（回 false，稍後再呼叫）。
 bool bap_device_rescan_storage(bap_device_t *dev);
 bool bap_device_recording(const bap_device_t *dev);

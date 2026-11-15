@@ -1,4 +1,4 @@
-// 錄音中 frame 位置索引（分塊，ADR 0013）的 host 測試。
+// 錄音中 frame 位置索引（分塊，ADR 0014）的 host 測試。
 //
 // 直接呼叫 bap_device（不經 stdin / stdout）：錄 N 個假 frame，在錄音中與停止後對指定 seq 送 resend，
 // 檢查補傳回來的 frame 與當初推入的完全相同；最後順便測 bap_device_rescan_storage。
@@ -137,7 +137,7 @@ int main(int argc, char **argv) {
         return 1;
     }
     check_all(dev, frames, "停止後");
-    // 執行中插拔卡後的重新掃描（ADR 0013）：掃兩次也不會重複計段，掃完仍補傳得到
+    // 執行中插拔卡後的重新掃描（ADR 0014）：掃兩次也不會重複計段，掃完仍補傳得到
     int unsynced = bap_device_unsynced(dev), kept = bap_device_kept(dev);
     for (int i = 0; i < 2; i++) {
         if (!bap_device_rescan_storage(dev) || bap_device_unsynced(dev) != unsynced || bap_device_kept(dev) != kept) {

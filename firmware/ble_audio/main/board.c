@@ -197,7 +197,7 @@ bool board_sd_mounted(void) { return s_card != NULL; }
 
 bool board_sd_check(void) {
     // 板子的 TF 卡槽沒有卡偵測腳（只接 CLK / CMD / D0），只能用掛載 / CMD13 試。
-    // 沒卡時掛載失敗要走完卡片初始化的逾時，所以最多每 2 秒試一次（ADR 0013）。
+    // 沒卡時掛載失敗要走完卡片初始化的逾時，所以最多每 2 秒試一次（ADR 0014）。
     static int64_t last_us;
     int64_t now = esp_timer_get_time();
     if (last_us && now - last_us < 2000000) return false;
