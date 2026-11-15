@@ -31,14 +31,14 @@ void board_power_init(void) {
     out_pin(PIN_AUDIO_PWR, 0);
     out_pin(PIN_PA_CTRL, 0);
     out_pin(PIN_EPD_PWR, 1);  // 先關；display_start() 再開
-    out_pin(PIN_LED, 0);
+    out_pin(PIN_LED, !LED_ON_LEVEL);
     gpio_install_isr_service(0);  // 按鍵與觸控共用
 }
 
 void board_power_off(void) {
     ESP_LOGI(TAG, "關機");
     gpio_set_level(PIN_AUDIO_PWR, 1);
-    gpio_set_level(PIN_LED, 0);
+    gpio_set_level(PIN_LED, !LED_ON_LEVEL);
     vTaskDelay(pdMS_TO_TICKS(50));
     gpio_set_level(PIN_BAT_CONTROL, 0);  // 電池供電：到這裡就斷電
     vTaskDelay(pdMS_TO_TICKS(200));
@@ -162,7 +162,7 @@ void board_touch_start(touch_cb_t cb) {
     low_level_input(PIN_TP_INT, true);
 }
 
-void board_led_set(bool on) { gpio_set_level(PIN_LED, on ? 1 : 0); }
+void board_led_set(bool on) { gpio_set_level(PIN_LED, on ? LED_ON_LEVEL : !LED_ON_LEVEL); }
 
 // ---------------------------------------------------------------- SD 卡
 
@@ -196,4 +196,96 @@ uint64_t board_sd_free_bytes(void) {
     uint64_t total = 0, free = 0;
     if (!s_card || esp_vfs_fat_info(SD_MOUNT, &total, &free) != ESP_OK) return 0;
     return free;
+}
+
+// ---------------------------------------------------------------- 電池電壓（官方 V1/01_ADC_Test：ADC1 CH3 = GPIO4、12 dB、×2）
+
+#include "esp_adc/adc_cali_scheme.h"
+#include "esp_adc/adc_oneshot.h"
+
+static adc_oneshot_unit_handle_t s_adc;
+static adc_cali_handle_t s_adc_cali;
+
+int board_battery_mv(void) {
+    if (!s_adc) {
+        adc_cali_curve_fitting_config_t cc = {.unit_id = ADC_UNIT_1, .atten = ADC_ATTEN_DB_12, .bitwidth = ADC_BITWIDTH_12};
+        adc_oneshot_unit_init_cfg_t uc = {.unit_id = ADC_UNIT_1};
+        adc_oneshot_chan_cfg_t ch = {.atten = ADC_ATTEN_DB_12, .bitwidth = ADC_BITWIDTH_12};
+        if (adc_cali_create_scheme_curve_fitting(&cc, &s_adc_cali) != ESP_OK || adc_oneshot_new_unit(&uc, &s_adc) != ESP_OK ||
+            adc_oneshot_config_channel(s_adc, ADC_CHANNEL_3, &ch) != ESP_OK) {
+            ESP_LOGE(TAG, "BAT_ADC 初始化失敗");
+            s_adc = NULL;
+            return -1;
+        }
+    }
+    int sum = 0, n = 0;
+    for (int i = 0; i < 16; i++) {
+        int raw, mv;
+        if (adc_oneshot_read(s_adc, ADC_CHANNEL_3, &raw) == ESP_OK && adc_cali_raw_to_voltage(s_adc_cali, raw, &mv) == ESP_OK) {
+            sum += mv;
+            n++;
+        }
+    }
+    return n ? sum * 2 / n : -1;  // 200K / 200K 分壓
+}
+
+uint8_t board_battery_percent(int mv) {
+    // 單顆鋰電池放電曲線的粗略對照（無負載）；之後用實測放電曲線校正（E6）
+    static const int pts[][2] = {{4150, 100}, {4000, 85}, {3900, 72}, {3800, 55}, {3700, 35}, {3600, 15}, {3450, 5}, {3300, 0}};
+    if (mv >= pts[0][0]) return 100;
+    for (size_t i = 1; i < sizeof pts / sizeof pts[0]; i++) {
+        if (mv >= pts[i][0]) {
+            int dv = pts[i - 1][0] - pts[i][0], dp = pts[i - 1][1] - pts[i][1];
+            return (uint8_t)(pts[i][1] + (mv - pts[i][0]) * dp / dv);
+        }
+    }
+    return 0;
+}
+
+// ---------------------------------------------------------------- RTC（PCF85063，I2C 0x51；暫存器照官方 SensorLib）
+
+#include <time.h>
+
+static i2c_master_dev_handle_t s_rtc;
+
+static bool rtc_dev(void) {
+    if (s_rtc) return true;
+    i2c_master_bus_handle_t bus = get_i2c_bus_handle(0);
+    i2c_device_config_t dc = {.dev_addr_length = I2C_ADDR_BIT_LEN_7, .device_address = 0x51, .scl_speed_hz = 100000};
+    if (!bus || i2c_master_bus_add_device(bus, &dc, &s_rtc) != ESP_OK) s_rtc = NULL;
+    return s_rtc != NULL;
+}
+
+static uint8_t bcd2dec(uint8_t v) { return (uint8_t)((v >> 4) * 10 + (v & 0x0F)); }
+static uint8_t dec2bcd(int v) { return (uint8_t)(((v / 10) << 4) | (v % 10)); }
+
+bool board_rtc_read(uint32_t *unix_utc) {
+    uint8_t reg = 0x04, b[7];  // 0x04 秒 … 0x0A 年
+    if (!rtc_dev() || i2c_master_transmit_receive(s_rtc, &reg, 1, b, sizeof b, 50) != ESP_OK) {
+        ESP_LOGW(TAG, "RTC 讀取失敗");
+        return false;
+    }
+    if (b[0] & 0x80) {  // OS：振盪器停過（斷電），時間不可信
+        ESP_LOGW(TAG, "RTC 時間無效（OS 旗標：斷電過或從未設定）");
+        return false;
+    }
+    struct tm t = {.tm_sec = bcd2dec(b[0] & 0x7F), .tm_min = bcd2dec(b[1] & 0x7F), .tm_hour = bcd2dec(b[2] & 0x3F),
+                   .tm_mday = bcd2dec(b[3] & 0x3F), .tm_mon = bcd2dec(b[5] & 0x1F) - 1, .tm_year = bcd2dec(b[6]) + 100};
+    // RTC 存 UTC；newlib 沒有設 TZ 時 mktime 就是 UTC
+    time_t v = mktime(&t);
+    if (v < 1704067200 || v > 2051222400) {  // 2024–2035 以外當成沒設定過（出廠時是任意值，實測讀到 2056 年）
+        ESP_LOGW(TAG, "RTC 時間不合理（%lld），當作未設定", (long long)v);
+        return false;
+    }
+    *unix_utc = (uint32_t)v;
+    return true;
+}
+
+void board_rtc_write(uint32_t unix_utc) {
+    time_t v = unix_utc;
+    struct tm t;
+    gmtime_r(&v, &t);
+    uint8_t b[8] = {0x04, dec2bcd(t.tm_sec), dec2bcd(t.tm_min), dec2bcd(t.tm_hour), dec2bcd(t.tm_mday),
+                    (uint8_t)t.tm_wday, dec2bcd(t.tm_mon + 1), dec2bcd(t.tm_year % 100)};  // 寫秒會清掉 OS 旗標
+    if (!rtc_dev() || i2c_master_transmit(s_rtc, b, sizeof b, 50) != ESP_OK) ESP_LOGW(TAG, "RTC 寫入失敗");
 }

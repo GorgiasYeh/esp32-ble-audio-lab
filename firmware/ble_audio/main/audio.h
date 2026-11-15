@@ -24,3 +24,12 @@ void audio_play_stop(void);
 /// 暫停時持續送靜音（I2S 沒資料會重複最後一個 DMA buffer，喇叭會嗡嗡響）。
 void audio_play_pause(bool paused);
 void audio_stats(uint32_t *frames, uint32_t *max_us, uint32_t *avg_us, uint32_t *overruns);
+
+/// 串口測試指令用（只影響下一段錄音）：Opus 位元率（bps）。
+void audio_set_bitrate(int bps);
+int audio_bitrate(void);
+/// E2 WAV 模式：開著時每段錄音另外寫 /sdcard/wav/S<session>.wav（16 kHz / 16-bit / 單聲道，未壓縮）。
+void audio_set_wav(bool on);
+bool audio_wav_enabled(void);
+/// 開始擷取前告訴音訊層這段的 session 編號（WAV 檔名用）。
+void audio_set_next_session(uint32_t session);

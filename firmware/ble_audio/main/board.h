@@ -33,8 +33,9 @@
 #define TOUCH_ZONE_AXIS_X 1  // 1 = 用 x、0 = 用 y
 #define TOUCH_ZONE_FLIP 0    // 1 = 座標大的是左邊
 
-// LED_G：極性待 E1（假設高 = 亮）
+// LED_G：低電位 = 亮（2026-11-15 實測：原本假設高 = 亮，結果錄音時滅、待機時亮）
 #define PIN_LED GPIO_NUM_3
+#define LED_ON_LEVEL 0
 
 // SD 卡：SDMMC 1-bit（範例 04_SD_Card）
 #define PIN_SD_CLK GPIO_NUM_39
@@ -60,3 +61,10 @@ void board_led_set(bool on);
 /// 掛載 SD 卡並建立 REC_DIR。
 bool board_sd_mount(void);
 uint64_t board_sd_free_bytes(void);
+
+/// 電池電壓（mV，BAT_ADC ×2；失敗回 -1）。接 USB 沒電池時量到的是充電 IC 的輸出。
+int board_battery_mv(void);
+uint8_t board_battery_percent(int mv);
+/// PCF85063（存 UTC）。要在 audio_init 之後（I2C 匯流排由 codec_board 建立）。時間無效回 false。
+bool board_rtc_read(uint32_t *unix_utc);
+void board_rtc_write(uint32_t unix_utc);
