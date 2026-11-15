@@ -271,6 +271,15 @@ static void refresh_status_value(void) {
     ble_set_status_value(b, bap_msg_status(b, sizeof b, &s));
 }
 
+/// 執行中插拔 SD 卡（ADR 0014）：開機只掛載一次，之後在 App 指令、按鍵、觸控之前補掛載 / 偵測拔卡，
+/// 讓「開機後才插卡」也能開始錄音。錄音或播放中檔案開著，不動。
+static void sd_check(void) {
+    static bool rescan_pending;
+    if (bap_device_recording(s_dev) || bap_device_playing(s_dev)) return;
+    if (board_sd_check()) rescan_pending = true;
+    if (rescan_pending && bap_device_rescan_storage(s_dev)) rescan_pending = false;
+}
+
 static void device_task(void *arg) {
     (void)arg;
     event_t e;
@@ -281,13 +290,23 @@ static void device_task(void *arg) {
         TickType_t wait = wait_us <= 0 ? 0 : pdMS_TO_TICKS((wait_us + 999) / 1000);
         if (xQueueReceive(s_queue, &e, wait ? wait : 1) == pdTRUE) {
             switch (e.type) {
-            case EV_CONTROL: bap_device_handle_control(s_dev, e.data, e.len); break;
+            case EV_CONTROL:
+                sd_check();
+                bap_device_handle_control(s_dev, e.data, e.len);
+                break;
             case EV_SUBSCRIBED: bap_device_set_subscribed(s_dev, e.data[0]); break;
             case EV_FRAME: bap_device_push_frame(s_dev, e.data, e.len); break;
-            case EV_KEY_SHORT: bap_device_short_press(s_dev); break;
+            case EV_KEY_SHORT:
+                sd_check();
+                bap_device_short_press(s_dev);
+                break;
             case EV_KEY_LONG: bap_device_long_press(s_dev); break;
-            case EV_TOUCH: bap_device_touch_at(s_dev, (bap_touch_zone_t)e.data[0]); break;
+            case EV_TOUCH:
+                sd_check();
+                bap_device_touch_at(s_dev, (bap_touch_zone_t)e.data[0]);
+                break;
             case EV_CMD:
+                sd_check();  // 串口 `rec start` 跟按鍵一樣：開機後才插的卡也要先補掛載
                 e.data[sizeof e.data - 1] = 0;
                 handle_cmd((char *)e.data);
                 break;
@@ -344,7 +363,7 @@ void app_main(void) {
     }
     ESP_ERROR_CHECK(err);
     display_start(FIRMWARE, DEVICE_NAME);  // 要在 bap_device_create 之前：建立時就會送第一張畫面
-    if (!board_sd_mount()) ESP_LOGE(TAG, "沒有 SD 卡：無法錄音（開始錄音會回 storage_error）");
+    if (!board_sd_mount()) ESP_LOGW(TAG, "沒有 SD 卡：插卡後的第一個 App 指令 / 按鍵 / 觸控會補掛載（ADR 0014）");
 
     s_queue = xQueueCreate(64, sizeof(event_t));
     bap_device_config_t cfg;

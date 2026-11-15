@@ -187,7 +187,7 @@ P2 前的待決事項已全部定案。
 - 2026-11-14 使用者實測（開發板、真人講話）：近距離與 1.5 m 的辨識結果都可以接受（主觀判定、沒有數據）。**驗收以此通過**。
 - 2026-11-15 WAV 模式（ADR 0013）：`wav on` 後每段另寫 `/sdcard/wav/S<session>.wav`，與 Opus 用同一份 PCM。3 分鐘約 5.9 MB，寫檔溢出 0 bytes；同時寫 WAV 時 Opus 編碼平均 7.8 ms、最大 10.6 ms，不掉 frame。
   - 實測抓到並修正兩個 bug：(1) 停止剛好落在編碼期間時跳過關檔（S34、S35 的 WAV 壞掉），改成在音訊迴圈開頭統一收尾；(2) `serial-log.py` 開埠先放 DTR 會讓板子重開機（`USB_UART_CHIP_RESET`），改成不動 DTR / RTS。
-  - SD 卡只在開機時掛載：開機後才插卡，開始錄音會回 `storage_error`（記為後續）。
+  - SD 卡只在開機時掛載：開機後才插卡，開始錄音會回 `storage_error`（已修：執行中補掛載，ADR 0014）。
 - 2026-11-15 **房間播 Podcast**：Mac 喇叭（音量 31）播股癌 EP714 第 5:00 起 3 分鐘，板子在約 0.5 m 外，16 / 24 / 32 kbps 各錄一次（session 33 / 38 / 37），BLE 皆 0 缺口。板子錄到的音量偏小（每 20 ms 中位數約 -43 dBFS、峰值 -3 dBFS）。
   - 本機辨識（whisper.cpp large-v3-turbo，`tools/asr-cer.py`；參考答案 = 同一模型辨識原始音檔）：WAV 16 k 那次 33.2%、32 k 那次 22.7%；Opus 16 k 37.7%、24 k 54.9%、32 k 31.7%。錯誤大多是**刪除**（小聲的段落整段被跳過），而且兩次未壓縮 WAV 就差 10 個百分點，**這組 CER 受播放音量 / whisper 跳段主導，分不出位元率**，只當參考。
   - 注意：whisper 加 `--prompt`「繁體中文逐字稿」時，板子錄音會整段幻覺（輸出歌詞作者名之類）；不加 prompt、先 `dynaudnorm` 才正常。
@@ -212,8 +212,10 @@ P2 前的待決事項已全部定案。
   | 32 kbps | 79.0 B/frame ≈ 31.6 kbps | 5.30 / 3.89 / 6.42 dB | 31.7% |
 
   LSD 是板子 SD 上的原始 PCM 對 Opus 解碼（`tools/spectral-compare.py`，對齊延遲 4 ms），越小越接近原音；16 → 32 kbps 主要改善 0–4 kHz。波形 SNR 只有 3–4 dB、沒有參考價值（16 kHz 的 Opus 走 SILK，不保留波形）。CER 分不出位元率（原因見 E2）。決定：**維持 24 kbps**（真人講話已可接受；32 kbps 每小時多約 3.6 MB、BLE 多 33% 流量）。
-- 2026-11-15 **30 分鐘穩定性**（與 E4 同一次、24 kbps、每 10 s 一筆，共 181 筆）：編碼平均 7.51 → 7.59 ms（全程）、最大 9.27 ms（< 20 ms），讀取逾時 0；內部 heap 93.8–94.0 KB 持平（開機以來最低 44.3 KB，是開機階段），沒有洩漏。PSRAM 從 8.10 MB 階梯下降到 7.73 MB，停止後回到 8.11 MB：這是 `bap_device` 補傳用的每 frame offset 索引（4 B/frame，`realloc` 倍增），不是洩漏。**副作用**：倍增時要同時放得下新舊兩塊，容量從 3000 起倍增，到 768,000 frame（3 MB）要再長成 6 MB 時共需約 9 MB，超過 PSRAM，所以單段錄音約 **4.3 小時**就可能配置失敗而自動停止（推算，未實測）；之後要改成固定大小分塊或寫到 SD（記為後續）。log：`recordings/e-stage/serial-30min.log`。
+- 2026-11-15 **30 分鐘穩定性**（與 E4 同一次、24 kbps、每 10 s 一筆，共 181 筆）：編碼平均 7.51 → 7.59 ms（全程）、最大 9.27 ms（< 20 ms），讀取逾時 0；內部 heap 93.8–94.0 KB 持平（開機以來最低 44.3 KB，是開機階段），沒有洩漏。PSRAM 從 8.10 MB 階梯下降到 7.73 MB，停止後回到 8.11 MB：這是 `bap_device` 補傳用的每 frame offset 索引（4 B/frame，`realloc` 倍增），不是洩漏。**副作用**：倍增時要同時放得下新舊兩塊，容量從 3000 起倍增，到 768,000 frame（3 MB）要再長成 6 MB 時共需約 9 MB，超過 PSRAM，所以單段錄音約 **4.3 小時**就可能配置失敗而自動停止（推算，未實測）；已改成固定大小分塊（ADR 0014，見下一筆）。log：`recordings/e-stage/serial-30min.log`。
 - 2026-11-13（240 MHz、complexity 5、24 kbps）：編碼每 frame 平均 7.5–7.6 ms、最大 8.7 ms（20 ms 的 frame，約佔一顆核心 37%），讀取逾時 0（不掉 frame）。每 frame 約 52 bytes（6.3 s 共 313 frames、16321 bytes，含 1 byte 長度）。錄音中內部 heap 剩約 108 KB、PSRAM 剩約 8.2 MB。24 kbps 安靜環境辨識正常（E2 初步）。
+- 2026-11-15（host 測試，ADR 0014）：錄音中的 frame 位置索引改成分塊（每塊 65,536 格 / 256 KB，不再用 `realloc` 加倍）。以前推估錄到約 4.3 小時（768,000 frames，加倍時要同時有 3 MB + 6 MB）就會自動停止；改了以後記憶體線性成長，PSRAM 夠錄約 11 小時。host 測試推 1.1M frames，補傳全部正確。板子上還沒測長時間錄音。
+- 2026-11-15（ADR 0014）：SD 卡改成執行中也會補掛載：開機後才插卡，App 的下一個指令或下一次按鍵、觸控就會掛上，可以直接開始錄音。拔卡會偵測到並卸載。韌體已編譯，板子上待驗證。
 
 ## E4 BLE 串流
 - [x] NimBLE 自訂 GATT（Audio Notify / Control Write / Status Notify / File Notify），規格見 `docs/research/ble-gatt.md`；實機自我測試 22 / 22（E1）
