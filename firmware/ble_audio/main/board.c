@@ -7,6 +7,7 @@
 #include "driver/sdmmc_host.h"
 #include "esp_log.h"
 #include "esp_sleep.h"
+#include "esp_timer.h"
 #include "esp_vfs_fat.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -189,6 +190,27 @@ bool board_sd_mount(void) {
     }
     sdmmc_card_print_info(stdout, s_card);
     mkdir(REC_DIR, 0775);
+    return true;
+}
+
+bool board_sd_mounted(void) { return s_card != NULL; }
+
+bool board_sd_check(void) {
+    // 板子的 TF 卡槽沒有卡偵測腳（只接 CLK / CMD / D0），只能用掛載 / CMD13 試。
+    // 沒卡時掛載失敗要走完卡片初始化的逾時，所以最多每 2 秒試一次（ADR 0013）。
+    static int64_t last_us;
+    int64_t now = esp_timer_get_time();
+    if (last_us && now - last_us < 2000000) return false;
+    last_us = now;
+    if (!s_card) {
+        if (!board_sd_mount()) return false;
+        ESP_LOGI(TAG, "SD 卡插入，已掛載");
+        return true;
+    }
+    if (sdmmc_get_status(s_card) == ESP_OK) return false;
+    ESP_LOGW(TAG, "SD 卡沒有回應（拔出？），卸載");
+    esp_vfs_fat_sdcard_unmount(SD_MOUNT, s_card);
+    s_card = NULL;
     return true;
 }
 

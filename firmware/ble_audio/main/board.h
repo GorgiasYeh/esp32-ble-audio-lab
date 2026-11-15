@@ -59,4 +59,9 @@ void board_touch_start(touch_cb_t cb);
 void board_led_set(bool on);
 /// 掛載 SD 卡並建立 REC_DIR。
 bool board_sd_mount(void);
+bool board_sd_mounted(void);
+/// 執行中插拔 SD 卡（ADR 0013）：沒掛載就試著掛載、已掛載就用 CMD13 確認卡還在（不在就卸載）。
+/// 最多每 2 秒真的試一次。掛載狀態有變回 true（呼叫端要請 bap_device 重新掃描）。
+/// 呼叫端負責確定沒有開著的錄音 / 播放檔。
+bool board_sd_check(void);
 uint64_t board_sd_free_bytes(void);

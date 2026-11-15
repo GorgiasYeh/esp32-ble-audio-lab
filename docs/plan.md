@@ -196,6 +196,8 @@ P2 前的待決事項已全部定案。
 **驗收**：即時編碼不掉 frame；24 kbps 音質可辨識。
 **結果**：
 - 2026-11-13（240 MHz、complexity 5、24 kbps）：編碼每 frame 平均 7.5–7.6 ms、最大 8.7 ms（20 ms 的 frame，約佔一顆核心 37%），讀取逾時 0（不掉 frame）。每 frame 約 52 bytes（6.3 s 共 313 frames、16321 bytes，含 1 byte 長度）。錄音中內部 heap 剩約 108 KB、PSRAM 剩約 8.2 MB。24 kbps 安靜環境辨識正常（E2 初步）。
+- 2026-11-15（host 測試，ADR 0013）：錄音中的 frame 位置索引改成分塊（每塊 65,536 格 / 256 KB，不再用 `realloc` 加倍）。以前推估錄到約 4.3 小時（768,000 frames，加倍時要同時有 3 MB + 6 MB）就會自動停止；改了以後記憶體線性成長，PSRAM 夠錄約 11 小時。host 測試推 1.1M frames，補傳全部正確。板子上還沒測長時間錄音。
+- 2026-11-15（ADR 0013）：SD 卡改成執行中也會補掛載：開機後才插卡，App 的下一個指令或下一次按鍵、觸控就會掛上，可以直接開始錄音。拔卡會偵測到並卸載。韌體已編譯，板子上待驗證。
 
 ## E4 BLE 串流
 - [x] NimBLE 自訂 GATT（Audio Notify / Control Write / Status Notify / File Notify），規格見 `docs/research/ble-gatt.md`；實機自我測試 22 / 22（E1）

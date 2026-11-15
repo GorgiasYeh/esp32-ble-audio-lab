@@ -8,3 +8,13 @@ add_subdirectory(../components/bap_proto bap_proto)
 add_subdirectory(../components/bap_device bap_device)
 add_executable(bap_devsim main.c)
 target_link_libraries(bap_devsim bap_device)
+
+# frame 位置索引測試（ADR 0013）：預設分塊推 > 1M frames；小分塊版另外編一份 bap_device 測換塊邊界。
+add_executable(test_offsets test_offsets.c)
+target_link_libraries(test_offsets bap_device)
+add_library(bap_device_small_chunk STATIC ../components/bap_device/src/bap_device.c)
+target_include_directories(bap_device_small_chunk PUBLIC ../components/bap_device/include)
+target_compile_definitions(bap_device_small_chunk PUBLIC BAP_OFFSET_CHUNK_SHIFT=4)
+target_link_libraries(bap_device_small_chunk PUBLIC bap_proto)
+add_executable(test_offsets_small test_offsets.c)
+target_link_libraries(test_offsets_small bap_device_small_chunk)
