@@ -14,6 +14,12 @@ case/.venv/bin/python case/section.py        # 產生剖面圖
 所有尺寸在 `magsafe_case.py` 開頭；標「估」的是從照片推算，試印後校正。
 
 ## 列印
+手邊的印表機：**Original Prusa i3 MK3S+**（2026-11-16 確認）。成型尺寸 250 × 210 × 210 mm、噴嘴 0.4、線材 1.75 mm、從 SD 卡列印。
+- 切片：PrusaSlicer，印表機選「Original Prusa i3 MK3S & MK3S+」，線材選該廠牌的 PETG（沒有就「Generic PETG」），存成 .gcode 放 SD 卡。
+- 命令列切片：`case/slice.sh` → `out/magsafe_case_MK3S_PETG.gcode`（兩件同一盤，0.20mm QUALITY、Generic PETG）。估約 1 小時 40 分、16 g。
+  - PrusaSlicer 會警告「Floating bridge anchors, Long bridging extrusions」：是 PWR 舌片底面（懸空約 10 mm）和側壁開孔頂部的橋接。**不要開支撐**，支撐會卡在縫和孔裡拆不掉；舌片上下縫已放寬（`PWR_SLOT_TOP`、`PWR_SLOT_BOTTOM`），印完用美工刀劃過三條縫，確認舌片能自由動。
+- PETG 在光滑 PEI 鋼板上黏太緊，拔的時候可能扯壞板面：先塗一層口紅膠當隔離層（粉面 PEI 板不用）。
+
 - `out/front_shell.stl`：前殼，螢幕窗那面朝下。
 - `out/back_cover.stl`：背蓋，貼手機那面朝下（磁吸環凹槽在這面）。
 - PLA 或 PETG，層高 0.2，噴嘴 0.4，不需支撐（側壁開孔頂部是小跨距橋接）。

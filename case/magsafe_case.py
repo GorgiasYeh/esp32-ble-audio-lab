@@ -89,7 +89,11 @@ BOOT_HOLE_D = 2.0       # BOOT：圓形針孔（燒錄才用，用 SIM 卡針按
 PWR_TAB_FREE = 1.75     # 自由端超出按鍵中心多少（Y，往下）
 PWR_TAB_LEN = 10.25     # 舌片長（自由端 → 轉軸，Y）；轉軸約在 Y 21.5，離 BOOT 孔還有 1 mm
 PWR_TAB_H = 5.0         # 舌片高（Z），以按鍵高度為中心
-PWR_SLOT = 0.5          # U 字形縫寬
+PWR_SLOT = 0.5          # 自由端的縫寬（直的縫，印得很乾淨）
+# 上下兩條橫縫是懸空印的（列印時舌片底面只有轉軸那端有支撐，約 10 mm 懸臂；上縫頂是 10 mm 橋接），
+# PETG 會往下垂一點，縫太窄會黏住，所以放寬。
+PWR_SLOT_TOP = 0.8      # 上縫
+PWR_SLOT_BOTTOM = 1.0   # 下縫（舌片底面懸空，垂最多）
 PWR_TAB_T = 0.8         # 舌片厚＝兩圈 0.4 外牆；側壁 1.5，外側挖淺 0.7（也防口袋裡誤按）
 PWR_NUB = 0.0           # 舌片內側凸點高度。按了沒反應就加到 0.3、0.5；一直被按住就減少
 MIC = bxy(26.0, 44.3)
@@ -241,9 +245,10 @@ def pwr_tab(shell):
     s = PWR_SLOT
     ym = (y0 - s + y1) / 2
     cut = lambda y_c, z_c, w, h: wall_hole("x", (y_c, z_c), (w, h), -0.1, WALL + 0.1, r=0.2)
-    shell -= cut(ym, z0 - s / 2, y1 - y0 + s, s)          # 下面的縫
-    shell -= cut(ym, z1 + s / 2, y1 - y0 + s, s)          # 上面的縫
-    shell -= cut(y0 - s / 2, BTN_Z, s, PWR_TAB_H + 2 * s)  # 自由端的縫
+    sb, st = PWR_SLOT_BOTTOM, PWR_SLOT_TOP
+    shell -= cut(ym, z0 - sb / 2, y1 - y0 + s, sb)        # 下面的縫
+    shell -= cut(ym, z1 + st / 2, y1 - y0 + s, st)        # 上面的縫
+    shell -= cut(y0 - s / 2, (z0 - sb + z1 + st) / 2, s, PWR_TAB_H + sb + st)  # 自由端的縫
     # 外側淺挖，讓舌片變薄（延伸過轉軸 0.5 mm，讓轉軸那段也是薄的）
     shell -= wall_hole("x", ((y0 + y1 + 0.5) / 2, BTN_Z), (y1 + 0.5 - y0, PWR_TAB_H),
                        -0.1, WALL - PWR_TAB_T, r=0.5)
