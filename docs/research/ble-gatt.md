@@ -1,6 +1,6 @@
-# BLE GATT 協定 v0.2
+# BLE GATT 協定 v0.3
 
-v0.2 是 App、mac-sim / 虛擬裝置、ESP32 韌體三方的合約（ADR 0002）。改協定先改這份文件，再同步：
+v0.3 = v0.2 + 配對與加密（ADR 0012：Control `0x06 unpair`、所有 characteristic 需加密且認證、廣播不帶 manufacturer data）。v0.2 起是 App、mac-sim / 虛擬裝置、ESP32 韌體三方的合約（ADR 0002）。改協定先改這份文件，再同步：
 - 程式碼：`shared/BLEAudioKit/Sources/BLEAudioKit/ProtocolV2.swift`
 - 位元組範例測試：`shared/BLEAudioKit/Tests/BLEAudioKitTests/ProtocolV2Tests.swift`
 - 韌體：`firmware/components/bap_proto`（編解碼）、`firmware/components/bap_device`（裝置行為）。Swift 產生 `firmware/components/bap_proto/test/vectors.txt`，C 測試逐 byte 比對（ADR 0008）
@@ -44,6 +44,7 @@ UUID 以 `uuidgen` 產生（2026-11-06）。
 | 0x03 | getStatus | — | 狀態快照（同 Status 格式，不含 kind） | — |
 | 0x04 | setTime | `unix u32, tz_offset_min i16` | — | `bad_param` |
 | 0x05 | addMarker | — | — | `invalid_state`（沒在錄） |
+| 0x06 | unpair | — | —；送出回應後裝置刪除**這支手機**的綁定並斷線（ADR 0012） | — |
 | 0x10 | resend | `session u32, from_seq u32, to_seq u32`（含頭尾） | — ；frame 從 Audio 送出，flags bit0 = 1 | `not_found`、`bad_param`（from > to 或超出範圍） |
 | 0x20 | listFiles | `start_index u16` | `total u16, start_index u16, n u8, n × FileEntry` | — |
 | 0x21 | readFile | `session u32, offset u32, length u32` | `length u32`（實際會送的 bytes，可能比要求少） | `not_found`、`invalid_state`（還在錄）、`bad_param`（offset > size） |
@@ -182,6 +183,7 @@ UUID 以 `uuidgen` 產生（2026-11-06）。
 ## 流程
 
 **App 連線後**
+0. 設定與加密：App 先用 AccessorySetupKit 的選擇器新增裝置（選擇器負責數字比對配對），之後用 `bluetoothIdentifier` 連線、自動用綁定加密（ADR 0012）。
 1. 訂閱 Audio、Status、File。
 2. `getInfo`：確認 `proto_major` 相同（不同就提示更新並中斷）。
 3. `setTime`。
@@ -234,7 +236,22 @@ UUID 以 `uuidgen` 產生（2026-11-06）。
 | F8 協定自我測試 | 本文所有訊息 + 位元組範例；實作為 `ProtocolSelfTest`（22 項，ADR 0007）。改動本文時要一併更新 |
 | F9 裝置端 UI | addMarker / marker 事件、status 的 source |
 
+## 安全與配對（ADR 0012，提議中）
+- **所有 characteristic 都要求加密且經過 MITM 認證的連線**（LE Secure Connections、Numeric Comparison、bonding）。未加密時 Status Read / Control Write 回 ATT Insufficient Authentication（iOS 會自動開始配對或加密），Audio / File / Status 的 notify 一律不送。
+- 裝置連上 1.5 s 後還沒加密才送 Security Request（已綁定的 iPhone 會自己先加密）；一般模式下 10 秒內沒有用已綁定的金鑰加密就斷線，新的配對要求直接拒絕。只有出廠狀態或配對模式（3 分鐘）接受新配對。
+- 協定版本：加入 `unpair` 後 `proto_minor` + 1，其他線路格式不變。
+- 連線名額 2：一條使用中（已加密，先到先用），一條留給配對或被檢查的連線；第二條也完成加密時斷開它（reason 0x14）。有空位就繼續廣播。
+
+### 廣播資料
+| AD | 內容 |
+|---|---|
+| Flags | `0x06`（LE General Discoverable、BR/EDR 不支援） |
+| 128-bit Service UUID | Audio Service（App / AccessorySetupKit 以此過濾） |
+| Scan response：名稱 | `BLEAudio-XXXX`（XXXX = MAC 最後 2 bytes，十六進位） |
+
+- **不帶 manufacturer data**：帶 company `0xFFFF`（SIG 測試用 ID）時 AccessorySetupKit 的選擇器找不到裝置（2026-11-16 實機，ADR 0012）。可配對 / 綁定狀態因此不在廣播裡。
+- mac-sim 名稱為 `BLEAudioSim`，其餘相同。
+
 ## 待確認
 - 一包合併幾個 frame 最划算（E4 量測連線間隔、2M PHY 後決定）
-- 加密：LE Secure Connections 配對與 bonding（配對畫面已在 device-ux.md 規劃）
 - `readFile` 的傳送速度：是否用 Write Without Response 的流量控制，或改 L2CAP CoC（E4 之後評估）

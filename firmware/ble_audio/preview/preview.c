@@ -6,7 +6,7 @@
 #include "ui_draw.h"
 
 #define COLS 3
-#define ROWS 3
+#define ROWS 5
 #define GAP 8
 #define SHEET_W (COLS * UI_W + (COLS + 1) * GAP)
 #define SHEET_H (ROWS * UI_H + (ROWS + 1) * GAP)
@@ -21,7 +21,7 @@ static void blit(const uint8_t *fb, int col, int row) {
 
 int main(int argc, char **argv) {
     const char *out = argc > 1 ? argv[1] : "screens.pbm";
-    ui_info_t info = {.firmware = "esp32-0.1.0", .name = "BLEAudio", .tz_offset_min = 480};
+    ui_info_t info = {.firmware = "esp32-0.1.0", .name = "BLEAudio-6A75", .tz_offset_min = 480};
     uint32_t clock = 1794555000u / 60;  // 狀態列顯示 15:30（UTC+8）
     bap_ui_t s[COLS * ROWS] = {
         {.screen = BAP_SCREEN_IDLE, .connected = true, .battery = 87, .clock_minute = clock},
@@ -33,6 +33,12 @@ int main(int argc, char **argv) {
         {.screen = BAP_SCREEN_INFO, .connected = true, .battery = 90, .free_minutes = 65535, .can_play = true, .clock_minute = clock},
         {.screen = BAP_SCREEN_PLAYING, .connected = true, .battery = 90, .play_session = 3, .play_seconds = 135, .play_index = 1, .play_count = 3, .clock_minute = clock},
         {.screen = BAP_SCREEN_PLAYING, .connected = false, .battery = 90, .play_session = 12, .play_seconds = 6312, .play_paused = true, .play_index = 12, .play_count = 15, .clock_minute = clock},
+        {.screen = BAP_SCREEN_PAIRING, .battery = 88, .pair_phase = BAP_PAIR_CONFIRM, .pair_code = 42917, .pair_seconds = 30, .clock_minute = clock},
+        {.screen = BAP_SCREEN_PAIRING, .battery = 88, .pair_phase = BAP_PAIR_WAITING, .clock_minute = clock},
+        {.screen = BAP_SCREEN_PAIRING, .connected = true, .battery = 88, .pair_phase = BAP_PAIR_FAILED, .clock_minute = clock},
+        {.screen = BAP_SCREEN_IDLE, .battery = 88, .pairable = true, .clock_minute = clock},
+        {.screen = BAP_SCREEN_SETTINGS, .connected = true, .battery = 88, .bonds = 2, .clock_minute = clock},
+        {.screen = BAP_SCREEN_RESET, .connected = true, .battery = 88, .bonds = 2, .clock_minute = clock},
     };
     memset(sheet, 0, sizeof sheet);
     static uint8_t fb[UI_FB_BYTES];

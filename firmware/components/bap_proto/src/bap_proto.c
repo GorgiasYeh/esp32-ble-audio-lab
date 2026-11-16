@@ -52,7 +52,8 @@ static int params_len(uint8_t op) {
     case BAP_OP_START_RECORDING:
     case BAP_OP_STOP_RECORDING:
     case BAP_OP_GET_STATUS:
-    case BAP_OP_ADD_MARKER: return 0;
+    case BAP_OP_ADD_MARKER:
+    case BAP_OP_UNPAIR: return 0;
     case BAP_OP_SET_TIME: return 6;
     case BAP_OP_RESEND: return 12;
     case BAP_OP_LIST_FILES: return 2;

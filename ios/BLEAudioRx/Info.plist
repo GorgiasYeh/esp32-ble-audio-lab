@@ -24,8 +24,14 @@
 	<true/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<true/>
-	<key>NSBluetoothAlwaysUsageDescription</key>
-	<string>連線 BLE 音訊裝置並接收測試封包。</string>
+	<key>NSAccessorySetupBluetoothServices</key>
+	<array>
+		<string>1C4854DF-5173-4C5C-A90E-9CE03FB69429</string>
+	</array>
+	<key>NSAccessorySetupKitSupports</key>
+	<array>
+		<string>Bluetooth</string>
+	</array>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

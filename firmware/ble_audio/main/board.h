@@ -32,6 +32,8 @@
 // 播放器的左右分區用哪一軸、要不要反向（實測決定；開機後觸控會在 log 印座標）
 #define TOUCH_ZONE_AXIS_X 1  // 1 = 用 x、0 = 用 y
 #define TOUCH_ZONE_FLIP 0    // 1 = 座標大的是左邊
+// 上下方向（資訊頁下方「連線設定 ›」用，ADR 0012）：待實機確認；1 = 座標大的是上面
+#define TOUCH_Y_FLIP 0
 
 // LED_G：極性待 E1（假設高 = 亮）
 #define PIN_LED GPIO_NUM_3

@@ -17,7 +17,9 @@ public final class BLELink: NSObject, DeviceLink {
     public var deviceName: String { peripheral?.name ?? "" }
 
     private let queue: DispatchQueue
-    private var central: CBCentralManager!
+    /// nil = 暫停中（`suspend()`）：AccessorySetupKit 的選擇器要求 App 沒有任何 CBManager 在運作。
+    private var central: CBCentralManager?
+    private let centralOptions: [String: Any]
     private var peripheral: CBPeripheral?
     private var audioChar: CBCharacteristic?
     private var controlChar: CBCharacteristic?
@@ -25,15 +27,57 @@ public final class BLELink: NSObject, DeviceLink {
     private var fileChar: CBCharacteristic?
     private var wantConnected = false
 
+    /// 指定要連的裝置（AccessorySetupKit 設定過的那一台，ADR 0012）。
+    /// 設了就只用 `retrievePeripherals(withIdentifiers:)` 連這台、不掃描；nil 則照舊掃描 service UUID（開發用）。
+    public func setTargetIdentifier(_ id: UUID?) {
+        queue.async { self.setTarget(id) }
+    }
+    private var _target: UUID?
+
+    /// false：沒有指定裝置時不掃描（只用 AccessorySetupKit 的 App：只連使用者在選擇器選過的那台）。
+    /// 在 queue 上設定（或建立後、connect 前）。
+    public var scanWithoutTarget = true
+
     /// - Parameters:
     ///   - queue: CoreBluetooth 事件與 delegate 回呼的序列 queue。
     ///   - restoreIdentifier: nil 則不啟用狀態還原（例如 macOS 測試）。
     public init(queue: DispatchQueue, restoreIdentifier: String? = "ble-audio-rx.central") {
         self.queue = queue
-        super.init()
         var options: [String: Any] = [CBCentralManagerOptionShowPowerAlertKey: true]
         if let restoreIdentifier { options[CBCentralManagerOptionRestoreIdentifierKey] = restoreIdentifier }
+        centralOptions = options
+        super.init()
         central = CBCentralManager(delegate: self, queue: queue, options: options)
+    }
+
+    /// 暫停：斷線並釋放 CBCentralManager。
+    /// App 已有藍牙權限又有 CBManager 在運作時，AccessorySetupKit 的選擇器會失敗
+    /// （"CBManagers active with global permissions"，2026-11-16 實機）。選擇器關掉後呼叫 `resume()`。
+    public func suspend() {
+        queue.async {
+            guard let c = self.central else { return }
+            c.stopScan()
+            if let p = self.peripheral { c.cancelPeripheralConnection(p) }
+            self.peripheral?.delegate = nil
+            self.peripheral = nil
+            self.audioChar = nil
+            self.controlChar = nil
+            self.statusChar = nil
+            self.fileChar = nil
+            c.delegate = nil
+            self.central = nil
+            self.emit("suspended")
+            self.setState(.idle)
+        }
+    }
+
+    /// 重新建立 CBCentralManager；`wantConnected` 時藍牙就緒後自動連線。
+    public func resume() {
+        queue.async {
+            guard self.central == nil else { return }
+            self.central = CBCentralManager(delegate: self, queue: self.queue, options: self.centralOptions)
+            self.emit("resumed")
+        }
     }
 
     public func connect() {
@@ -46,8 +90,8 @@ public final class BLELink: NSObject, DeviceLink {
     public func disconnect() {
         queue.async {
             self.wantConnected = false
-            self.central.stopScan()
-            if let p = self.peripheral { self.central.cancelPeripheralConnection(p) }
+            self.central?.stopScan()
+            if let p = self.peripheral { self.central?.cancelPeripheralConnection(p) }
             self.refreshState()
         }
     }
@@ -64,7 +108,7 @@ public final class BLELink: NSObject, DeviceLink {
     // MARK: - 內部
 
     private func startScanIfNeeded() {
-        guard central.state == .poweredOn, wantConnected else { return }
+        guard let central, central.state == .poweredOn, wantConnected else { return }
         if let p = peripheral, p.state == .connected {
             // 已經連著（例如狀態還原接手的連線）：補做探索並更新狀態，不重新掃描。
             refreshState()
@@ -72,6 +116,19 @@ public final class BLELink: NSObject, DeviceLink {
             return
         }
         if let p = peripheral, p.state == .connecting { return }
+        if let id = _target {
+            // 指定裝置：不掃描，直接發出不會逾時的連線請求（裝置在範圍內時系統自動連上）。
+            guard let p = central.retrievePeripherals(withIdentifiers: [id]).first else {
+                emit("target_missing", id.uuidString)
+                setState(.unavailable("找不到已設定的裝置"))
+                return
+            }
+            attach(p)
+            central.connect(p)
+            setState(.connecting)
+            return
+        }
+        guard scanWithoutTarget else { setState(.idle); return }
         // 先找系統已連線的同 service 裝置（例如另一個 App 連著），再掃描。
         if let p = central.retrieveConnectedPeripherals(withServices: [AudioProtocol.serviceUUID]).first {
             attach(p)
@@ -79,8 +136,32 @@ public final class BLELink: NSObject, DeviceLink {
             setState(.connecting)
             return
         }
+        guard scanWithoutTarget else { setState(.idle); return }
         setState(.scanning)
         central.scanForPeripherals(withServices: [AudioProtocol.serviceUUID])
+    }
+
+    private func setTarget(_ id: UUID?) {
+        guard id != _target else { return }
+        _target = id
+        emit("target", id?.uuidString ?? "none")
+        // 換了目標：放掉目前這台（不是目標的那台）再重新開始。
+        if let p = peripheral, p.identifier != id {
+            central?.cancelPeripheralConnection(p)
+            peripheral = nil
+        }
+        central?.stopScan()
+        startScanIfNeeded()
+        if !wantConnected { refreshState() }
+    }
+
+    /// 連線錯誤是否代表「兩邊配對資料不一致」（裝置被重置、清掉了這支手機的綁定）。
+    private func checkPairingLost(_ error: Error?) -> Bool {
+        guard let e = error as? CBError, e.code == .peerRemovedPairingInformation else { return false }
+        // 繼續自動重連只會一直失敗；停下來讓 App 提示使用者重新設定。
+        wantConnected = false
+        emit("pairing_lost", e.localizedDescription)
+        return true
     }
 
     private func attach(_ p: CBPeripheral) {
@@ -154,6 +235,7 @@ extension BLELink: CBCentralManagerDelegate {
     public func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral,
                                error: Error?) {
         emit("connect_failed", error?.localizedDescription ?? "")
+        if checkPairingLost(error) { refreshState(); return }
         if wantConnected { central.connect(peripheral) }
     }
 
@@ -164,6 +246,7 @@ extension BLELink: CBCentralManagerDelegate {
         statusChar = nil
         fileChar = nil
         emit("disconnected", error?.localizedDescription ?? "")
+        _ = checkPairingLost(error)
         // 不會逾時的連線請求：裝置回來（含 App 在背景）時系統自動連上。
         if wantConnected { central.connect(peripheral) }
         refreshState()
@@ -221,6 +304,10 @@ extension BLELink: CBPeripheralDelegate {
         guard characteristic.uuid == AudioProtocol.audioUUID else { return }
         if let error {
             emit("subscribe_failed", error.localizedDescription)
+            // 加密 / 認證不足：iPhone 端拒絕或沒完成配對（裝置不在可配對狀態時也會這樣）。
+            if let e = error as? CBATTError, e.code == .insufficientAuthentication || e.code == .insufficientEncryption {
+                emit("pairing_failed", e.localizedDescription)
+            }
             return
         }
         emit("subscribed", "\(characteristic.isNotifying)")

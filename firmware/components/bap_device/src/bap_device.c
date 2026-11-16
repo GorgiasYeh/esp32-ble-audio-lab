@@ -82,6 +82,16 @@ struct bap_device {
     uint32_t info_until_ms;
     uint32_t last_marker_ms;
     bool has_marker_time;
+    struct {
+        bap_pair_phase_t phase;
+        uint32_t code, until_ms;  // CONFIRM：比對期限；OK / FAILED：結果顯示到何時
+        bool mode;                // 配對模式（從連線設定進入，pair_mode_ms 逾時）
+        uint32_t mode_until_ms;
+        int bonds;
+        bool pairable, pairable_valid;
+    } pair;
+    bap_screen_t page;            // BAP_SCREEN_SETTINGS / BAP_SCREEN_RESET；其他值 = 沒有開
+    uint32_t page_until_ms;
     bap_ui_t ui;
     bool ui_valid;
 };
@@ -207,6 +217,15 @@ static void render(bap_device_t *d, bool force) {
     if (!d->powered) {
         u.screen = BAP_SCREEN_OFF;
         u.led = BAP_LED_OFF;
+    } else if (d->pair.phase != BAP_PAIR_NONE && !d->rec.active) {
+        u.screen = BAP_SCREEN_PAIRING;
+        u.pair_phase = (uint8_t)d->pair.phase;
+        u.pair_code = d->pair.code;
+        if (d->pair.phase == BAP_PAIR_CONFIRM) {
+            int32_t left = (int32_t)(d->pair.until_ms - now_ms(d));
+            u.pair_seconds = left <= 0 ? 0 : (uint8_t)((left + 9999) / 10000 * 10);
+        }
+        u.led = BAP_LED_OFF;
     } else if (d->rec.active) {
         u.screen = BAP_SCREEN_RECORDING;
         u.minutes = d->rec.frames * BAP_FRAME_MS / 60000;
@@ -229,6 +248,9 @@ static void render(bap_device_t *d, bool force) {
         uint32_t pct = d->xfer.total ? d->xfer.next * 100 / d->xfer.total : 100;
         u.sync_percent = (uint8_t)((pct > 100 ? 100 : pct) / 10 * 10);
         u.led = BAP_LED_SYNC_PULSE;
+    } else if (d->page == BAP_SCREEN_SETTINGS || d->page == BAP_SCREEN_RESET) {
+        u.screen = d->page;
+        u.led = BAP_LED_OFF;
     } else if (d->showing_info) {
         u.screen = BAP_SCREEN_INFO;
         u.free_minutes = free_minutes(d);
@@ -236,7 +258,13 @@ static void render(bap_device_t *d, bool force) {
         u.led = BAP_LED_OFF;
     } else {
         u.screen = BAP_SCREEN_IDLE;
-        u.led = BAP_LED_OFF;
+        u.led = d->pair.pairable ? BAP_LED_PAIR_BLINK : BAP_LED_OFF;
+    }
+    u.pairable = d->pair.pairable;
+    u.bonds = (uint8_t)(d->pair.bonds > 255 ? 255 : d->pair.bonds);
+    if (d->pair.mode) {
+        int32_t left = (int32_t)(d->pair.mode_until_ms - now_ms(d));
+        u.pair_mode_minutes = left <= 0 ? 0 : (uint8_t)((left + 59999) / 60000);
     }
     if (!force && d->ui_valid && memcmp(&u, &d->ui, sizeof u) == 0) return;
     d->ui = u;
@@ -928,6 +956,11 @@ void bap_device_handle_control(bap_device_t *d, const uint8_t *data, size_t len)
     case BAP_OP_READ_FILE: handle_read(d, &c); break;
     case BAP_OP_DELETE_FILE: handle_delete(d, &c); break;
     case BAP_OP_GET_MARKERS: handle_markers(d, &c); break;
+    case BAP_OP_UNPAIR:  // ADR 0012：先回應，BLE 層再刪綁定並斷線
+        respond(d, c.opcode, c.req_id, BAP_RES_OK);
+        logf_(d, "App 要求解除配對");
+        if (d->ops.unpair_current) d->ops.unpair_current(d->ops.ctx);
+        break;
     case BAP_OP_SET_FAULT: respond(d, c.opcode, c.req_id, BAP_RES_UNSUPPORTED); break;  // 只有虛擬裝置支援
     default: respond(d, c.opcode, c.req_id, BAP_RES_UNKNOWN_OPCODE); break;
     }
@@ -1020,6 +1053,116 @@ void bap_device_play_finished(bap_device_t *d) {
     render(d, false);
 }
 
+// ---------------------------------------------------------------- 配對（ADR 0012）
+
+/// 重新計算「接受新配對」：出廠（沒有綁定）或配對模式中。有變就通知 BLE 層（廣播旗標、配對閘門）。
+static void update_pairable(bap_device_t *d) {
+    d->pair.bonds = d->ops.bond_count ? d->ops.bond_count(d->ops.ctx) : 0;
+    bool p = d->pair.bonds == 0 || d->pair.mode;
+    if (d->pair.pairable_valid && p == d->pair.pairable) return;
+    d->pair.pairable = p;
+    d->pair.pairable_valid = true;
+    logf_(d, "配對：%s（已綁定 %d 支）", d->pair.bonds == 0 ? "出廠，等待配對" : d->pair.mode ? "配對模式" : "只接受已綁定的手機",
+          d->pair.bonds);
+    if (d->ops.set_pairable) d->ops.set_pairable(d->ops.ctx, p, d->pair.bonds > 0);
+}
+
+static void set_pair_mode(bap_device_t *d, bool on, const char *why) {
+    if (d->pair.mode == on) return;
+    d->pair.mode = on;
+    d->pair.mode_until_ms = now_ms(d) + d->cfg.pair_mode_ms;
+    logf_(d, "%s配對模式（%s）", on ? "進入" : "結束", why);
+    update_pairable(d);
+}
+
+void bap_device_bonds_changed(bap_device_t *d) {
+    update_pairable(d);
+    render(d, false);
+}
+
+static void close_page(bap_device_t *d) { d->page = BAP_SCREEN_OFF; }
+
+static void open_page(bap_device_t *d, bap_screen_t page) {
+    d->page = page;
+    d->page_until_ms = now_ms(d) + d->cfg.settings_page_ms;
+    d->showing_info = false;
+    render(d, false);
+}
+
+static void pair_reply(bap_device_t *d, bool accept) {
+    if (d->ops.pairing_reply) d->ops.pairing_reply(d->ops.ctx, accept);
+}
+
+static void pair_result(bap_device_t *d, bool ok) {
+    d->pair.phase = ok ? BAP_PAIR_OK : BAP_PAIR_FAILED;
+    d->pair.until_ms = now_ms(d) + d->cfg.pair_result_ms;
+    render(d, false);
+}
+
+void bap_device_pairing_request(bap_device_t *d, uint32_t code) {
+    d->standby_since_ms = now_ms(d);
+    if (!d->powered || d->rec.active || d->play.active || !d->pair.pairable) {
+        logf_(d, "配對要求：%s，拒絕",
+              !d->powered ? "關機中" : d->rec.active ? "錄音中" : d->play.active ? "播放中" : "不在配對模式");
+        pair_reply(d, false);
+        return;
+    }
+    if (d->pair.phase == BAP_PAIR_CONFIRM) pair_reply(d, false);  // 上一個還沒回覆（不應發生）
+    d->pair.phase = BAP_PAIR_CONFIRM;
+    d->pair.code = code % 1000000;
+    d->pair.until_ms = now_ms(d) + d->cfg.pair_confirm_ms;
+    d->showing_info = false;
+    close_page(d);
+    logf_(d, "配對要求：%06u", (unsigned)d->pair.code);
+    render(d, false);
+}
+
+void bap_device_pairing_done(bap_device_t *d, bool ok) {
+    if (d->pair.phase == BAP_PAIR_NONE) return;
+    if (d->pair.phase == BAP_PAIR_CONFIRM) pair_reply(d, false);  // 對方先放棄：仍要回覆一次
+    logf_(d, "配對%s", ok ? "成功" : "失敗");
+    if (ok) set_pair_mode(d, false, "已加入新手機");
+    update_pairable(d);  // 出廠 → 已綁定
+    pair_result(d, ok);
+}
+
+/// 配對畫面上的 PWR：短按確認、長按取消；等待與結果階段不作用（避免誤開錄音）。
+static bool pair_press(bap_device_t *d, bool long_press) {
+    if (d->pair.phase == BAP_PAIR_NONE) return false;
+    if (d->pair.phase == BAP_PAIR_CONFIRM) {
+        pair_reply(d, !long_press);
+        if (long_press) {
+            logf_(d, "使用者取消配對");
+            pair_result(d, false);
+        } else {
+            d->pair.phase = BAP_PAIR_WAITING;
+            render(d, false);
+        }
+    }
+    return true;
+}
+
+static void pair_poll(bap_device_t *d) {
+    if (d->pair.mode && (int32_t)(now_ms(d) - d->pair.mode_until_ms) >= 0) {
+        set_pair_mode(d, false, "逾時");
+        render(d, false);
+    }
+    if ((d->page == BAP_SCREEN_SETTINGS || d->page == BAP_SCREEN_RESET) &&
+        (int32_t)(now_ms(d) - d->page_until_ms) >= 0) {
+        close_page(d);
+        render(d, false);
+    }
+    if (d->pair.phase == BAP_PAIR_NONE || (int32_t)(now_ms(d) - d->pair.until_ms) < 0) return;
+    if (d->pair.phase == BAP_PAIR_CONFIRM) {
+        logf_(d, "配對碼逾時");
+        pair_reply(d, false);
+        pair_result(d, false);
+    } else if (d->pair.phase != BAP_PAIR_WAITING) {  // WAITING 等 BLE 層的結果（SMP 自己會逾時）
+        d->pair.phase = BAP_PAIR_NONE;
+        render(d, false);
+    }
+}
+
 static void power_off(bap_device_t *d) {
     d->powered = false;
     d->showing_info = false;
@@ -1046,6 +1189,7 @@ void bap_device_transport_ready(bap_device_t *d) { pump(d); }
 void bap_device_poll(bap_device_t *d) {
     pump(d);
     if (d->showing_info && (int32_t)(now_ms(d) - d->info_until_ms) >= 0) d->showing_info = false;
+    pair_poll(d);
     if (now_ms(d) - d->last_reclaim_ms >= 60000) reclaim(d);
     render(d, false);  // 只有內容（含時鐘分鐘）變了才會呼叫 ui_changed
     if (d->standby && !d->subscribed && d->cfg.auto_off_ms && now_ms(d) - d->standby_since_ms >= d->cfg.auto_off_ms) {
@@ -1062,6 +1206,17 @@ void bap_device_short_press(bap_device_t *d) {
         render(d, true);
         return;
     }
+    if (pair_press(d, false)) return;
+    if (d->page == BAP_SCREEN_RESET) {
+        logf_(d, "重置：清除所有配對（錄音保留）");
+        if (d->ops.clear_bonds) d->ops.clear_bonds(d->ops.ctx);
+        set_pair_mode(d, false, "重置");
+        close_page(d);
+        update_pairable(d);
+        render(d, false);
+        return;
+    }
+    if (d->page == BAP_SCREEN_SETTINGS) return;  // 連線設定頁短按無作用（不會誤開錄音）
     if (d->play.active) {  // 退出播放器，不順便開始錄音
         stop_playback(d, "PWR 退出");
         return;
@@ -1077,6 +1232,16 @@ void bap_device_short_press(bap_device_t *d) {
 void bap_device_long_press(bap_device_t *d) {
     d->standby_since_ms = now_ms(d);
     if (!d->powered) return;
+    if (pair_press(d, true)) return;
+    if (d->page == BAP_SCREEN_RESET) {  // 取消重置 → 回連線設定
+        open_page(d, BAP_SCREEN_SETTINGS);
+        return;
+    }
+    if (d->page == BAP_SCREEN_SETTINGS) {  // 返回
+        close_page(d);
+        render(d, false);
+        return;
+    }
     if (d->play.active) {  // 退出播放器，不關機
         stop_playback(d, "PWR 長按退出");
         return;
@@ -1085,14 +1250,45 @@ void bap_device_long_press(bap_device_t *d) {
         stop_recording(d, BAP_SRC_DEVICE, BAP_STOP_USER);
         return;
     }
+    if (d->pair.mode) {  // 配對模式中長按 = 取消配對模式（出廠狀態長按照常關機）
+        set_pair_mode(d, false, "使用者取消");
+        render(d, false);
+        return;
+    }
     power_off(d);
 }
 
 void bap_device_touch(bap_device_t *d) { bap_device_touch_at(d, BAP_TOUCH_CENTER); }
 
 void bap_device_touch_at(bap_device_t *d, bap_touch_zone_t zone) {
+    bap_device_touch_point(d, zone == BAP_TOUCH_LEFT ? 33 : zone == BAP_TOUCH_RIGHT ? 166 : 100, 100);
+}
+
+#define SETTINGS_STRIP_Y 160  // 資訊頁下方 40 px：「連線設定 ›」（device-ux.md）
+
+void bap_device_touch_point(bap_device_t *d, int x, int y) {
+    bap_touch_zone_t zone = x < 67 ? BAP_TOUCH_LEFT : x >= 133 ? BAP_TOUCH_RIGHT : BAP_TOUCH_CENTER;
+    if (d->powered && d->pair.phase == BAP_PAIR_NONE && !d->rec.active && !d->play.active) {
+        if (d->page == BAP_SCREEN_SETTINGS) {
+            d->standby_since_ms = now_ms(d);
+            if (x < 100) {
+                close_page(d);
+                set_pair_mode(d, true, "連線設定");
+                render(d, false);
+            } else {
+                open_page(d, BAP_SCREEN_RESET);
+            }
+            return;
+        }
+        if (d->page == BAP_SCREEN_RESET) return;  // 只用 PWR 確認 / 取消
+        if (d->showing_info && y >= SETTINGS_STRIP_Y) {
+            d->standby_since_ms = now_ms(d);
+            open_page(d, BAP_SCREEN_SETTINGS);
+            return;
+        }
+    }
     d->standby_since_ms = now_ms(d);
-    if (!d->powered) return;
+    if (!d->powered || d->pair.phase != BAP_PAIR_NONE) return;  // 配對畫面觸控無作用
     uint32_t now = now_ms(d);
     if (d->play.active) {
         if (zone == BAP_TOUCH_LEFT) skip(d, false);
@@ -1132,6 +1328,10 @@ void bap_device_config_default(bap_device_config_t *c) {
     c->max_files = 200;
     c->min_free_bytes = 60ull * c->bytes_per_minute;  // 留一小時的錄音空間
     c->auto_off_ms = 10 * 60 * 1000;
+    c->pair_confirm_ms = 25000;
+    c->pair_result_ms = 2000;
+    c->pair_mode_ms = 3 * 60 * 1000;
+    c->settings_page_ms = 30000;
 }
 
 bap_device_t *bap_device_create(const bap_device_config_t *cfg, const bap_device_ops_t *ops) {
@@ -1159,6 +1359,8 @@ bap_device_t *bap_device_create(const bap_device_config_t *cfg, const bap_device
     d->next_session = saved ? saved : cfg->first_session;
     scan_storage(d);  // 編號一定大於現有的檔案（NVS 被清掉也不會重複）
     reclaim(d);
+    d->page = BAP_SCREEN_OFF;
+    update_pairable(d);
     logf_(d, "裝置就緒：%d 段未同步、%d 段已同步保留，下一段 session=%u", d->nstored, d->nkept,
           (unsigned)d->next_session);
     render(d, true);

@@ -23,10 +23,13 @@ final class DevSim {
     private(set) var audio: [StreamPacket] = []
     private(set) var chunks: [FileChunk] = []
     private(set) var logs: [String] = []
-    /// 'U'：畫面模型（screen 對應 bap_screen_t：0 關機、1 待機、2 錄音、3 同步、4 資訊、5 播放）。
+    /// 'U'：畫面模型（screen 對應 bap_screen_t：0 關機、1 待機、2 錄音、3 同步、4 資訊、5 播放、6 配對、7 連線設定、8 重置確認）。
     struct Screen: Equatable {
         var screen: UInt8; var canPlay: Bool; var playSession: UInt32
         var paused = false; var index: UInt16 = 0; var count: UInt16 = 0
+        /// 配對（ADR 0012）：phase 對應 bap_pair_phase_t（0 無、1 比對、2 等手機、3 成功、4 失敗）。
+        var pairPhase: UInt8 = 0; var pairCode: UInt32 = 0; var pairSeconds: UInt8 = 0
+        var pairable = false; var pairModeMinutes: UInt8 = 0; var bonds: UInt8 = 0
     }
     private(set) var screens: [Screen] = []
     /// 'Y'：試聽開始（frames、路徑）或停止（nil）。
@@ -36,12 +39,20 @@ final class DevSim {
     private(set) var pauses: [Bool] = []
     /// 'W'：待機狀態變化（ADR 0011）。
     private(set) var standby: [Bool] = []
+    /// 'R'：配對回覆（ADR 0012）。
+    private(set) var pairReplies: [Bool] = []
+    /// 'K'：可配對狀態（pairable, has_bonds）；'X' 清除全部綁定、'Z' 解除這支手機的次數。
+    private(set) var pairable: [(pairable: Bool, hasBonds: Bool)] = []
+    private(set) var clearedBonds = 0, unpaired = 0
     /// 有設定時 notify 轉給自我測試（App 的 RxController 做的事）。
     var selfTest: ProtocolSelfTest?
 
-    init(dir: URL, mtu: Int = 247, autoOffMs: Int? = nil) throws {
+    init(dir: URL, mtu: Int = 247, autoOffMs: Int? = nil, pairConfirmMs: Int? = nil) throws {
         process.executableURL = Self.binary
-        process.arguments = [dir.path, String(mtu)] + (autoOffMs.map { [String($0)] } ?? [])
+        var args = [dir.path, String(mtu)]
+        if autoOffMs != nil || pairConfirmMs != nil { args.append(String(autoOffMs ?? 0)) }
+        if let pairConfirmMs { args.append(String(pairConfirmMs)) }
+        process.arguments = args
         process.standardInput = stdin
         process.standardOutput = stdout
         stdout.fileHandleForReading.readabilityHandler = { [weak self] h in
@@ -109,8 +120,24 @@ final class DevSim {
                     sc.index = UInt16(b[9]) | UInt16(b[10]) << 8
                     sc.count = UInt16(b[11]) | UInt16(b[12]) << 8
                 }
+                if b.count >= 19 {
+                    sc.pairPhase = b[13]
+                    sc.pairCode = UInt32(b[14]) | UInt32(b[15]) << 8 | UInt32(b[16]) << 16 | UInt32(b[17]) << 24
+                    sc.pairSeconds = b[18]
+                }
+                if b.count >= 22 {
+                    sc.pairable = b[19] != 0
+                    sc.pairModeMinutes = b[20]
+                    sc.bonds = b[21]
+                }
                 screens.append(sc)
             case UInt8(ascii: "W"): standby.append(payload.first == 1)
+            case UInt8(ascii: "R"): pairReplies.append(payload.first == 1)
+            case UInt8(ascii: "K") where payload.count >= 2:
+                let b = [UInt8](payload)
+                pairable.append((b[0] != 0, b[1] != 0))
+            case UInt8(ascii: "X"): clearedBonds += 1
+            case UInt8(ascii: "Z"): unpaired += 1
             case UInt8(ascii: "Y"):
                 let b = [UInt8](payload)
                 if b.first == 2, b.count >= 2 {

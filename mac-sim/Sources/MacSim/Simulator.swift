@@ -18,12 +18,15 @@ final class Simulator: NSObject, CBPeripheralManagerDelegate, VirtualDeviceTrans
     private var statsTimer: DispatchSourceTimer?
 
     private let autostart: Bool
+    /// ADR 0012：characteristic 要求加密（與韌體一致）。macOS 由系統處理配對對話框，App 拿不到配對碼。
+    private let secure: Bool
 
     /// - Parameters:
     ///   - autostart: 有人訂閱 Audio 就開始錄音（等同按一下 PWR；用 LightBlue 等工具測時方便）。
     ///   - wav: 音訊來源改用固定音檔（預設合成訊號，ADR 0005）。
-    init(autostart: Bool, wav: URL?) {
+    init(autostart: Bool, wav: URL?, secure: Bool = true) {
         self.autostart = autostart
+        self.secure = secure
         var cfg = VirtualDevice.Config()
         cfg.name = AudioProtocol.localName
         cfg.firmware = "mac-sim-0.2"
@@ -41,6 +44,12 @@ final class Simulator: NSObject, CBPeripheralManagerDelegate, VirtualDeviceTrans
         device.onLog = { log($0) }
         device.onUIChange = { ui, refresh in log("🖥  \(Self.describe(ui))（\(refresh == .full ? "全刷" : "局刷")）") }
         device.onFlash = { f in log(f == .ack ? "💡 LED 快閃 3 下（收到長按）" : "💡 畫面反相（標記）") }
+        // unpair：周邊端刪不了 macOS 的綁定，也無法主動斷線 → 移除 service 讓 App 失去連線（iPhone 端由 App 移除配件）
+        device.onUnpair = { [weak self] in
+            log("🔓 App 要求解除配對（Mac 上的配對紀錄要在「系統設定 > 藍牙」手動移除）")
+            self?.dropConnection(reason: "解除配對")
+        }
+        log(secure ? "🔒 characteristic 要求加密（第一次連線會跳出配對）" : "⚠️ --no-security：不要求加密（只供測試）")
         log("音訊來源：\(device.sourceName)")
         manager = CBPeripheralManager(delegate: self, queue: queue)
         startStatsPrinter()
@@ -109,16 +118,19 @@ final class Simulator: NSObject, CBPeripheralManagerDelegate, VirtualDeviceTrans
     private func publishServices() {
         guard manager.state == .poweredOn else { return }
         let peripheral = manager!
+        // ADR 0012：與韌體一樣，所有 characteristic 都要求加密（notify 用 notifyEncryptionRequired）
+        let notify: CBCharacteristicProperties = secure ? [.notifyEncryptionRequired] : [.notify]
+        let readable: CBAttributePermissions = secure ? [.readEncryptionRequired] : [.readable]
+        let writeable: CBAttributePermissions = secure ? [.writeEncryptionRequired] : [.writeable]
         audioChar = CBMutableCharacteristic(
-            type: AudioProtocol.audioUUID, properties: [.notify], value: nil, permissions: [])
+            type: AudioProtocol.audioUUID, properties: notify, value: nil, permissions: [])
         controlChar = CBMutableCharacteristic(
             type: AudioProtocol.controlUUID, properties: [.write, .writeWithoutResponse],
-            value: nil, permissions: [.writeable])
+            value: nil, permissions: writeable)
         statusChar = CBMutableCharacteristic(
-            type: AudioProtocol.statusUUID, properties: [.read, .notify], value: nil, permissions: [.readable])
-        // v0.2：檔案傳輸（P3 才會送資料）
+            type: AudioProtocol.statusUUID, properties: CBCharacteristicProperties.read.union(notify), value: nil, permissions: readable)
         fileChar = CBMutableCharacteristic(
-            type: AudioProtocol.fileUUID, properties: [.notify], value: nil, permissions: [])
+            type: AudioProtocol.fileUUID, properties: notify, value: nil, permissions: [])
 
         let service = CBMutableService(type: AudioProtocol.serviceUUID, primary: true)
         service.characteristics = [audioChar, controlChar, statusChar, fileChar]

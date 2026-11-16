@@ -13,7 +13,7 @@ extern "C" {
 #endif
 
 #define BAP_PROTO_MAJOR 0
-#define BAP_PROTO_MINOR 2
+#define BAP_PROTO_MINOR 3  // 0.3：unpair（ADR 0012）
 
 #define BAP_FRAME_MS 20
 #define BAP_MIN_MTU 185
@@ -38,6 +38,7 @@ typedef enum {
     BAP_OP_GET_STATUS = 0x03,
     BAP_OP_SET_TIME = 0x04,
     BAP_OP_ADD_MARKER = 0x05,
+    BAP_OP_UNPAIR = 0x06,
     BAP_OP_RESEND = 0x10,
     BAP_OP_LIST_FILES = 0x20,
     BAP_OP_READ_FILE = 0x21,

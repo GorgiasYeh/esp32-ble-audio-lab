@@ -14,6 +14,7 @@ typedef struct {
     const char *firmware;
     const char *name;
     int16_t tz_offset_min;  // 狀態列時鐘用（setTime 帶來）
+    bool insecure;          // 建置時關掉 BLE 加密（menuconfig BAP_BLE_SECURITY，ADR 0012）：狀態列提示「不安全」
 } ui_info_t;
 
 void ui_draw(uint8_t *fb, const bap_ui_t *u, const ui_info_t *info);

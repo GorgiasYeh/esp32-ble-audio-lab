@@ -111,6 +111,8 @@ public final class VirtualDevice {
     /// 畫面模型與這次刷新方式（狀態有變才呼叫）。
     public var onUIChange: ((DeviceUI, EPaperRefresh) -> Void)?
     public var onFlash: ((DeviceUI.Flash) -> Void)?
+    /// App 送了 unpair（ADR 0012）：回應已送出，傳輸層接著斷線。
+    public var onUnpair: (() -> Void)?
 
     // MARK: 狀態（唯讀）
 
@@ -313,6 +315,10 @@ public final class VirtualDevice {
             guard recording != nil else { return respond(op, req, .invalidState) }
             respond(op, req, .ok)
             addMarker(source: .app)
+        case .unpair:
+            // ADR 0012：先回應，再由傳輸層刪除這支手機的綁定並斷線（mac-sim 無法刪除 macOS 的綁定，只能斷線）
+            respond(op, req, .ok)
+            onUnpair?()
         case let .listFiles(start):
             var all = storedRecordings.map(\.entry)
             if let r = recording { all.append(r.entry) }

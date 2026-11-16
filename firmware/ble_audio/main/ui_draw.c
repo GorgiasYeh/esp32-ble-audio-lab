@@ -107,7 +107,7 @@ static void center_block(uint8_t *fb, int top, int bottom, const line_t *lines, 
 #define HINT_H 32    // 下方提示列
 
 static void status_bar(uint8_t *fb, const bap_ui_t *u, const ui_info_t *info) {
-    text(fb, 4, 4, &epd_font_24, u->connected ? "BLE ✓" : "BLE ✕");
+    text(fb, 4, 4, &epd_font_24, info->insecure ? (u->connected ? "不安全✓" : "不安全✕") : u->connected ? "BLE ✓" : "BLE ✕");
     char clock[8] = "--:--";
     if (u->clock_minute) {
         int64_t m = ((int64_t)u->clock_minute + info->tz_offset_min) % 1440;
@@ -124,6 +124,26 @@ static void status_bar(uint8_t *fb, const bap_ui_t *u, const ui_info_t *info) {
 static void hint(uint8_t *fb, const char *s) {
     rect(fb, 0, UI_H - HINT_H - 2, UI_W, 2, true);
     center(fb, UI_H - HINT_H + 4, &epd_font_24, s);
+}
+
+/// 白字：先畫黑底再把字「挖」成白色（只用在反白的按鈕列）
+static void text_inverse(uint8_t *fb, int x, int y, const epd_font_t *f, const char *s) {
+    while (*s) {
+        const epd_glyph_t *g = find(f, next_cp(&s));
+        if (!g) continue;
+        int rb = (g->width + 7) / 8;
+        const uint8_t *bits = f->bits + g->offset;
+        for (int j = 0; j < f->height; j++)
+            for (int i = 0; i < g->width; i++)
+                if (bits[j * rb + (i >> 3)] & (0x80 >> (i & 7))) px(fb, x + i, y + j, false);
+        x += g->width;
+    }
+}
+
+/// 下方反白的按鈕列（資訊頁的「連線設定 ›」）：看起來可以按
+static void hint_button(uint8_t *fb, const char *s) {
+    rect(fb, 0, UI_H - HINT_H - 2, UI_W, HINT_H + 2, true);
+    text_inverse(fb, (UI_W - text_w(&epd_font_24, s)) / 2, UI_H - HINT_H + 4, &epd_font_24, s);
 }
 
 // 大數字 + 小單位，底部對齊（「12分」：數字 72、分 32）
@@ -155,6 +175,14 @@ void ui_draw(uint8_t *fb, const bap_ui_t *u, const ui_info_t *info) {
     switch (u->screen) {
     case BAP_SCREEN_IDLE: {
         status_bar(fb, u, info);
+        if (u->pairable) {  // ADR 0012：出廠或配對模式
+            if (u->pair_mode_minutes) snprintf(a, sizeof a, "剩 %u 分・可錄音", u->pair_mode_minutes);
+            else snprintf(a, sizeof a, "在 App 新增裝置");
+            line_t l[] = {{&epd_font_48, "等待配對", 6}, {&epd_font_24, info->name, 4}, {&epd_font_24, a, 0}};
+            center_block(fb, top, bottom, l, 3);
+            hint(fb, u->pair_mode_minutes ? "長按 PWR 取消" : "短按 PWR 錄音");
+            break;
+        }
         if (u->unsynced) snprintf(a, sizeof a, "%u 段未同步", u->unsynced);
         else snprintf(a, sizeof a, "短按 PWR 錄音");
         line_t l[] = {{&epd_font_72, "待機", 4}, {&epd_font_24, a, 0}};
@@ -206,8 +234,8 @@ void ui_draw(uint8_t *fb, const bap_ui_t *u, const ui_info_t *info) {
         snprintf(a, sizeof a, "可錄 %u 時 %u 分", u->free_minutes / 60, u->free_minutes % 60);
         text(fb, 8, y, &epd_font_24, a);
         y += 24 + 4;
-        text(fb, 8, y, &epd_font_24, info->firmware);
-        hint(fb, u->can_play ? "觸控播放錄音" : "10 秒後返回");
+        text(fb, 8, y, &epd_font_24, u->can_play ? "觸控上方播放" : info->firmware);
+        hint_button(fb, "連線設定 ›");  // 觸控 y ≥ 160 進入（bap_device_touch_point）
         break;
     }
     case BAP_SCREEN_PLAYING: {
@@ -234,6 +262,48 @@ void ui_draw(uint8_t *fb, const bap_ui_t *u, const ui_info_t *info) {
                 rect(fb, cx + 3, cy - ICON_H / 2, 9, ICON_H, true);
             }
         }
+        break;
+    }
+    case BAP_SCREEN_PAIRING: {  // ADR 0012：數字比對
+        status_bar(fb, u, info);
+        if (u->pair_phase == BAP_PAIR_CONFIRM) {
+            // 「與手機相同？」24 + 配對碼 48（三位一組）+ 剩餘秒數 24
+            snprintf(a, sizeof a, "%03u %03u", (unsigned)(u->pair_code / 1000 % 1000), (unsigned)(u->pair_code % 1000));
+            snprintf(b, sizeof b, "剩 %u 秒", u->pair_seconds);
+            line_t l[] = {{&epd_font_24, "與手機相同？", 8}, {&epd_font_48, a, 8}, {&epd_font_24, b, 0}};
+            center_block(fb, top, bottom, l, 3);
+            hint(fb, "PWR 確認・長按取消");
+        } else if (u->pair_phase == BAP_PAIR_WAITING) {
+            line_t l[] = {{&epd_font_48, "已確認", 8}, {&epd_font_24, "等待手機…", 0}};
+            center_block(fb, top, bottom, l, 2);
+        } else {
+            line_t l[] = {{&epd_font_48, u->pair_phase == BAP_PAIR_OK ? "已配對" : "配對失敗", 0}};
+            center_block(fb, top, bottom, l, 1);
+        }
+        break;
+    }
+    case BAP_SCREEN_SETTINGS: {  // ADR 0012：左 = 配對新手機、右 = 重置
+        status_bar(fb, u, info);
+        snprintf(a, sizeof a, "已配對 %u 支手機", u->bonds);
+        center(fb, top + 6, &epd_font_32, "連線設定");
+        center(fb, top + 6 + 32 + 4, &epd_font_24, a);
+        const int bt = top + 6 + 32 + 4 + 24 + 6, bh = UI_H - HINT_H - 2 - bt;  // 兩顆按鈕
+        frame(fb, 4, bt, UI_W / 2 - 6, bh - 4, 2);
+        frame(fb, UI_W / 2 + 2, bt, UI_W / 2 - 6, bh - 4, 2);
+        line_t l1[] = {{&epd_font_24, "配對", 2}, {&epd_font_24, "新手機", 0}};
+        int y = bt + (bh - 4 - 50) / 2;
+        text(fb, 4 + (UI_W / 2 - 6 - text_w(&epd_font_24, l1[0].s)) / 2, y, &epd_font_24, l1[0].s);
+        text(fb, 4 + (UI_W / 2 - 6 - text_w(&epd_font_24, l1[1].s)) / 2, y + 26, &epd_font_24, l1[1].s);
+        text(fb, UI_W / 2 + 2 + (UI_W / 2 - 6 - text_w(&epd_font_24, "重置")) / 2, bt + (bh - 4 - 24) / 2, &epd_font_24,
+             "重置");
+        hint(fb, "長按 PWR 返回");
+        break;
+    }
+    case BAP_SCREEN_RESET: {
+        status_bar(fb, u, info);
+        line_t l[] = {{&epd_font_32, "清除所有配對？", 8}, {&epd_font_24, "錄音會保留", 4}, {&epd_font_24, "手機要重新配對", 0}};
+        center_block(fb, top, bottom, l, 3);
+        hint(fb, "PWR 確認・長按取消");
         break;
     }
     case BAP_SCREEN_OFF: {

@@ -126,7 +126,7 @@ final class VirtualDeviceTests: XCTestCase {
             control(d, .startRecording, req: 3)
         }
         guard case let .info(info) = t.responses[0].body else { return XCTFail() }
-        XCTAssertEqual(info.protoMinor, 2)
+        XCTAssertEqual(info.protoMinor, ProtocolV2.versionMinor)
         XCTAssertEqual(info.firmware, "virtual-0.2")
         XCTAssertNotNil(d.ui.clock)
         XCTAssertTrue(d.snapshot.timeValid)

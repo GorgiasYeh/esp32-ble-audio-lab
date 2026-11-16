@@ -11,6 +11,11 @@ struct RxSnapshot {
     var peripheralName = ""
     var mtu = 0
     var disconnects = 0
+    // 配對（ADR 0012）
+    var setupDevice: String?        // AccessorySetupKit 設定好的裝置名稱；nil = 尚未設定（開發模式掃描）
+    var pairingLost = false         // 裝置那邊已清掉這支手機（例如裝置重置）
+    var pairingFailed = false       // 加密 / 認證失敗（裝置不在可配對狀態、或使用者拒絕）
+    var unpairing = false
     // 裝置（以裝置為準，ADR 0003）
     var device: StatusSnapshot?
     var deviceInfo: DeviceInfo?
@@ -93,6 +98,15 @@ final class RxController: NSObject, ObservableObject, @unchecked Sendable {
     private var lastError: String?
     private var lastWarning: String?
     private var initialSource = VirtualSourceKind.speech
+    // 配對（ADR 0012），queue 上讀寫
+    private var setupID: UUID?
+    private var setupName: String?
+    private var pairingLost = false
+    private var pairingFailed = false
+    private var unpairReq: UInt8?
+    private var unpairFinishing = false
+    /// 首次設定 / 移除裝置（主執行緒）。
+    @MainActor let setup = AccessorySetup()
 
     private var nextReqID: UInt8 = 1
     private var pendingRequests: [UInt8: (op: ProtocolV2.Opcode, sent: Date)] = [:]
@@ -141,6 +155,7 @@ final class RxController: NSObject, ObservableObject, @unchecked Sendable {
         }
         recorder.deviceName = { [weak self] in self?.link.deviceName ?? "" }  // recorder 只在 queue 上用
         callObserver.setDelegate(self, queue: queue)
+        setUpAccessorySetup()
         observeAppState()
         startTicker()
         queue.async {
@@ -156,7 +171,11 @@ final class RxController: NSObject, ObservableObject, @unchecked Sendable {
             if virtualLink == nil { virtualLink = makeVirtualLink() }
             return virtualLink!
         case .ble:
-            if bleLink == nil { bleLink = BLELink(queue: queue) }
+            if bleLink == nil {
+                bleLink = BLELink(queue: queue)
+                bleLink!.scanWithoutTarget = !Self.accessoryOnly
+                bleLink!.setTargetIdentifier(setupID)
+            }
             return bleLink!
         }
     }
@@ -218,6 +237,123 @@ final class RxController: NSObject, ObservableObject, @unchecked Sendable {
             self.publish()
             self.link.connect()
         }
+    }
+
+    // MARK: - 配對（ADR 0012）
+
+    /// Info.plist 沒有 `NSBluetoothAlwaysUsageDescription` = 只用 AccessorySetupKit（Apple 建議的做法）：
+    /// App 只看得到使用者在選擇器選過的裝置，掃描不到其他裝置（mac-sim 也要從選擇器新增）。
+    static let accessoryOnly = Bundle.main.object(forInfoDictionaryKey: "NSBluetoothAlwaysUsageDescription") == nil
+
+    @MainActor
+    private func setUpAccessorySetup() {
+        guard AccessorySetup.isAvailable else { return }
+        let setup = self.setup
+        setup.onLog = { [weak self] e, d in self?.queue.async { self?.logEvent(e, detail: d) } }
+        setup.onChange = { [weak self] id in
+            let name = setup.accessory?.displayName
+            self?.queue.async {
+                guard let self else { return }
+                self.setupID = id
+                self.setupName = name
+                if id != nil { self.pairingLost = false; self.pairingFailed = false }
+                self.bleLink?.setTargetIdentifier(id)
+                self.publish()
+                if id != nil, self.link.kind == .ble { self.link.connect() }
+            }
+        }
+        setup.onPickerClosed = { [weak self] in
+            self?.queue.async {
+                guard let self, let b = self.bleLink else { return }
+                b.resume()
+                if self.link === b { b.connect() }
+            }
+        }
+        setup.activate()
+    }
+
+    /// AccessorySetupKit 的選擇器要求 App 沒有 CBManager 在運作（App 有藍牙權限時）：
+    /// 先暫停 BLELink（釋放 CBCentralManager），再打開選擇器；選擇器關掉後 `onPickerClosed` 恢復。
+    @MainActor
+    private func showPickerPausingBLE() {
+        let setup = self.setup
+        queue.async {
+            self.bleLink?.suspend()
+            self.queue.async {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                    MainActor.assumeIsolated { setup.showPicker() }
+                }
+            }
+        }
+    }
+
+    /// 首次設定：打開系統的配件選擇器（裝置要在可配對狀態：出廠、或在裝置上選「配對新手機」）。
+    @MainActor
+    func addDevice() {
+        showPickerPausingBLE()
+    }
+
+    /// 解除配對：請裝置刪掉這支手機（unpair），再移除 iPhone 這邊的配件與綁定。
+    /// 裝置沒連上也照樣清掉 iPhone 這邊（裝置那邊之後用重置清）。
+    func unpairDevice() {
+        queue.async {
+            guard self.unpairReq == nil else { return }
+            if self.link.state == .ready {
+                let req = self.nextReqID
+                self.unpairReq = req
+                self.send(.unpair)
+                self.publish()
+                // 等回應最多 2 秒；裝置刪綁定後會斷線，回應可能來不及送到。
+                self.queue.asyncAfter(deadline: .now() + 2) {
+                    if self.unpairReq == req { self.finishUnpair(reason: "timeout") }
+                }
+            } else {
+                self.unpairReq = 0
+                self.finishUnpair(reason: "offline")
+            }
+        }
+    }
+
+    /// 在 queue 上：停止重連並移除配件。
+    private func finishUnpair(reason: String) {
+        // 回應與 2 秒逾時都會走到這裡：只做一次（第二次 removeAccessory 會失敗，2026-11-16 實機）
+        guard unpairReq != nil, !unpairFinishing else { return }
+        unpairFinishing = true
+        logEvent("unpair_done", detail: reason)
+        link.disconnect()
+        device = nil
+        deviceInfo = nil
+        publish()
+        DispatchQueue.main.async { [weak self] in MainActor.assumeIsolated {
+            guard let self else { return }
+            let usesASK = AccessorySetup.isAvailable && self.setup.accessory != nil
+            self.setup.remove {
+                self.queue.async {
+                    self.unpairReq = nil
+                    self.unpairFinishing = false
+                    if !usesASK && self.link.kind == .ble {
+                        self.lastWarning = "請到 iPhone「設定 > 藍牙」忘記這台裝置"
+                    }
+                    self.publish()
+                }
+            }
+        } }
+    }
+
+    /// 兩邊配對不一致時的恢復：移除 iPhone 這邊的配件，再打開選擇器重新設定。
+    /// 裝置那邊要在可配對狀態（出廠、或在裝置上選「配對新手機」）。
+    @MainActor
+    func resetSetup() {
+        let setup = self.setup
+        queue.async {
+            self.link.disconnect()
+            self.pairingLost = false
+            self.pairingFailed = false
+            self.logEvent("setup_reset")
+            self.publish()
+        }
+        guard AccessorySetup.isAvailable else { return }
+        setup.remove { [weak self] in self?.showPickerPausingBLE() }
     }
 
     func syncNow() { queue.async { self.startSync(reason: "manual") } }
@@ -352,6 +488,10 @@ final class RxController: NSObject, ObservableObject, @unchecked Sendable {
             }
             if r.opcode == .resend {
                 resend.handleResponse(r) // 同上：失敗就等結束後由讀檔補齊
+                break
+            }
+            if r.opcode == .unpair, unpairReq == r.reqID {
+                finishUnpair(reason: "\(r.result)")
                 break
             }
             if r.result != .ok {
@@ -516,10 +656,16 @@ final class RxController: NSObject, ObservableObject, @unchecked Sendable {
         var s = RxSnapshot()
         s.linkKind = link.kind
         s.connection = link.state.label
+        // 只用 AccessorySetupKit（ADR 0012）：還沒新增裝置時 CoreBluetooth 回報「藍牙關閉」，改成看得懂的說法
+        if link.kind == .ble, Self.accessoryOnly, setupID == nil { s.connection = "尚未新增裝置" }
         s.linkReady = link.state == .ready
         s.peripheralName = link.deviceName
         s.mtu = link.mtu
         s.disconnects = disconnects
+        s.setupDevice = setupID == nil ? nil : (setupName ?? "已設定的裝置")
+        s.pairingLost = pairingLost
+        s.pairingFailed = pairingFailed
+        s.unpairing = unpairReq != nil
         s.device = device
         s.deviceInfo = deviceInfo
         s.lastError = lastError
@@ -605,6 +751,7 @@ final class RxController: NSObject, ObservableObject, @unchecked Sendable {
         case .startRecording: "開始錄音"
         case .stopRecording: "停止錄音"
         case .addMarker: "加標記"
+        case .unpair: "解除配對"
         case .setTime: "對時"
         case .getInfo: "讀取裝置資訊"
         case .getStatus: "讀取狀態"
@@ -693,6 +840,12 @@ extension RxController: DeviceLinkDelegate {
     func link(_ link: DeviceLink, event: String, detail: String) {
         guard link === self.link else { return }
         if event == "disconnected" { disconnects += 1 }
+        switch event {
+        case "pairing_lost": pairingLost = true; publish()
+        case "pairing_failed": pairingFailed = true; publish()
+        case "subscribed": if pairingFailed || pairingLost { pairingFailed = false; pairingLost = false; publish() }
+        default: break
+        }
         logEvent(event, detail: detail)
     }
 }

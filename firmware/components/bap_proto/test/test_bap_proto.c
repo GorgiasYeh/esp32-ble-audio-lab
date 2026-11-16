@@ -62,6 +62,7 @@ V(c_status) { return cmd(b, (bap_cmd_t){.opcode = BAP_OP_GET_STATUS, .req_id = 2
 V(c_setTime) { return cmd(b, (bap_cmd_t){.opcode = BAP_OP_SET_TIME, .req_id = 4, .p.set_time = {0x01020304, 480}}); }
 V(c_setTimeNeg) { return cmd(b, (bap_cmd_t){.opcode = BAP_OP_SET_TIME, .req_id = 5, .p.set_time = {1793949940u, -300}}); }
 V(c_marker) { return cmd(b, (bap_cmd_t){.opcode = BAP_OP_ADD_MARKER, .req_id = 3}); }
+V(c_unpair) { return cmd(b, (bap_cmd_t){.opcode = BAP_OP_UNPAIR, .req_id = 6}); }
 V(c_resend) { return cmd(b, (bap_cmd_t){.opcode = BAP_OP_RESEND, .req_id = 9, .p.resend = {5, 100, 149}}); }
 V(c_list) { return cmd(b, (bap_cmd_t){.opcode = BAP_OP_LIST_FILES, .req_id = 10, .p.list_files = {2}}); }
 V(c_read) { return cmd(b, (bap_cmd_t){.opcode = BAP_OP_READ_FILE, .req_id = 1, .p.read_file = {3, 0x200, 0x1000}}); }
@@ -88,6 +89,7 @@ V(r_status) {
     return w.len;
 }
 V(r_setTime) { return resp(b, BAP_OP_SET_TIME, 4, BAP_RES_OK); }
+V(r_unpair) { return resp(b, BAP_OP_UNPAIR, 6, BAP_RES_OK); }
 V(r_markerInvalid) { return resp(b, BAP_OP_ADD_MARKER, 3, BAP_RES_INVALID_STATE); }
 V(r_read) { return resp_u32(b, BAP_OP_READ_FILE, 1, 0x1000); }
 V(r_readInvalid) { return resp(b, BAP_OP_READ_FILE, 8, BAP_RES_INVALID_STATE); }
@@ -220,14 +222,14 @@ static const struct {
 } VECTORS[] = {
     {"cmd.getInfo", c_getInfo}, {"cmd.startRecording", c_start}, {"cmd.stopRecording", c_stop},
     {"cmd.getStatus", c_status}, {"cmd.setTime", c_setTime}, {"cmd.setTime.negativeTz", c_setTimeNeg},
-    {"cmd.addMarker", c_marker}, {"cmd.resend", c_resend}, {"cmd.listFiles", c_list}, {"cmd.readFile", c_read},
+    {"cmd.addMarker", c_marker}, {"cmd.unpair", c_unpair}, {"cmd.resend", c_resend}, {"cmd.listFiles", c_list}, {"cmd.readFile", c_read},
     {"cmd.deleteFile", c_delete}, {"cmd.getMarkers", c_markers}, {"cmd.setFault", c_fault},
     {"resp.getInfo", r_info}, {"resp.getInfo.capFault", r_infoCap}, {"resp.startRecording", r_start},
     {"resp.stopRecording", r_stop}, {"resp.getStatus", r_status}, {"resp.setTime", r_setTime},
     {"resp.addMarker.invalidState", r_markerInvalid}, {"resp.readFile", r_read},
     {"resp.readFile.invalidState", r_readInvalid}, {"resp.readFile.notFound", r_readNotFound},
     {"resp.listFiles", r_list}, {"resp.listFiles.empty", r_listEmpty}, {"resp.getMarkers", r_markers},
-    {"resp.deleteFile", r_delete}, {"resp.resend", r_resend}, {"resp.setFault.unsupported", r_faultUnsupported},
+    {"resp.deleteFile", r_delete}, {"resp.resend", r_resend}, {"resp.unpair", r_unpair}, {"resp.setFault.unsupported", r_faultUnsupported},
     {"resp.startRecording.noSpace", r_noSpace}, {"resp.unknownOpcode", r_unknown}, {"resp.tooShort", r_tooShort},
     {"status", m_status}, {"status.idle", m_statusIdle}, {"event.sessionStarted", e_started},
     {"event.sessionStopped", e_stopped}, {"event.sessionStopped.storageFull", e_stoppedFull},

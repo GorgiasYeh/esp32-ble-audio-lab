@@ -7,7 +7,9 @@
 ./run.sh              # 等 App 送「開始錄音」
 ./run.sh --autostart  # 有人訂閱 Audio 就自動開始錄音（等同按一下 PWR；用 LightBlue 等工具測時方便）
 ./run.sh --wav ~/Desktop/demo.wav  # 音訊來源改用固定音檔（預設合成訊號）
+./run.sh --no-security  # 不要求加密（只供跟配對無關的測試）
 ```
+iPhone App 只用 AccessorySetupKit（ADR 0012）：mac-sim 開機（按 `p`）後，在 App「裝置」頁選 BLE →「新增裝置」，選擇器會找到它；預設要求加密，第一次連線 iPhone 與 Mac 都會跳出配對確認。
 執行中直接按鍵（不用 Enter）操作裝置，等同 iOS 模擬器裡虛擬裝置面板的按鍵：
 
 | 鍵 | 動作 |
@@ -25,7 +27,7 @@ Ctrl-C 結束。第一次執行 macOS 會詢問藍牙權限，請允許。
 
 `run.sh` 會把執行檔包成 `.build/MacSim.app` 再用 `open` 啟動。原因：macOS TCC 把藍牙權限算在「負責的父程式」（Terminal、IDE）上，直接跑 `swift run` 可能因父程式沒有 `NSBluetoothAlwaysUsageDescription` 被系統終止（crash report 會寫 `namespace: TCC`）。
 
-## 行為（協定 v0.2）
+## 行為（協定 v0.3）
 - 廣播名稱 `BLEAudioSim`，service `1C4854DF-…`；GATT 有 Audio、Control、Status、File（P3 起送檔案分塊）。P4 的補傳（resend）與故障注入的掉包、降速都可用。
 - **關機與「隨機斷線」**：CoreBluetooth 周邊端無法主動中斷 central，改為停止廣播並移除 GATT service（故障斷線 0.5 秒後加回、開機時加回）。App 收到 Service Changed（`didModifyServices`）後失去訂閱、回到探索，再重新訂閱；BLE 連線本身沒有斷，所以 App 的「斷線次數」不會增加（ADR 0006）。iPhone 端行為待實機驗證。
 - 裝置行為都在共用套件的 `VirtualDevice`：Control `startRecording` / `stopRecording` / `addMarker` / `setTime` / `getInfo` / `getStatus`，每個指令在 Status 回一則回應；開始 / 停止 / 標記時發出事件。

@@ -5,7 +5,7 @@ import Foundation
 
 public enum ProtocolV2 {
     public static let versionMajor: UInt8 = 0
-    public static let versionMinor: UInt8 = 2
+    public static let versionMinor: UInt8 = 3  // 0.3：加入 unpair（ADR 0012）
 
     /// v0.2 新增：檔案傳輸 Notify。其餘 UUID 沿用 `AudioProtocol`。
     public static let fileUUID = CBUUID(string: "4233C421-F3CC-4E34-951A-27B8C6A14B35")
@@ -23,6 +23,7 @@ public enum ProtocolV2 {
         case getStatus = 0x03
         case setTime = 0x04
         case addMarker = 0x05
+        case unpair = 0x06  // ADR 0012：刪除這支手機的綁定並斷線
         case resend = 0x10
         case listFiles = 0x20
         case readFile = 0x21
@@ -86,6 +87,7 @@ public enum Command: Equatable {
     case getStatus
     case setTime(unix: UInt32, tzOffsetMin: Int16)
     case addMarker
+    case unpair
     case resend(session: UInt32, fromSeq: UInt32, toSeq: UInt32)
     case listFiles(startIndex: UInt16)
     case readFile(session: UInt32, offset: UInt32, length: UInt32)
@@ -102,6 +104,7 @@ public enum Command: Equatable {
         case .getStatus: .getStatus
         case .setTime: .setTime
         case .addMarker: .addMarker
+        case .unpair: .unpair
         case .resend: .resend
         case .listFiles: .listFiles
         case .readFile: .readFile
@@ -116,7 +119,7 @@ public enum Command: Equatable {
         w.u8(opcode.rawValue)
         w.u8(reqID)
         switch self {
-        case .getInfo, .startRecording, .stopRecording, .getStatus, .addMarker: break
+        case .getInfo, .startRecording, .stopRecording, .getStatus, .addMarker, .unpair: break
         case let .setTime(unix, tz): w.u32(unix); w.i16(tz)
         case let .resend(s, from, to): w.u32(s); w.u32(from); w.u32(to)
         case let .listFiles(i): w.u16(i)
@@ -146,6 +149,7 @@ public enum Command: Equatable {
         case .stopRecording: cmd = .stopRecording
         case .getStatus: cmd = .getStatus
         case .addMarker: cmd = .addMarker
+        case .unpair: cmd = .unpair
         case .setTime:
             cmd = r.u32().flatMap { u in r.i16().map { .setTime(unix: u, tzOffsetMin: $0) } }
         case .resend:
@@ -389,7 +393,7 @@ public enum DeviceMessage: Equatable {
             var frames: [UInt32] = []
             for _ in 0 ..< n { guard let f = r.u32() else { return nil }; frames.append(f) }
             return .markers(total: total, startIndex: start, frames: frames)
-        case .setTime, .addMarker, .resend, .deleteFile, .setFault:
+        case .setTime, .addMarker, .unpair, .resend, .deleteFile, .setFault:
             return Body.none
         }
     }

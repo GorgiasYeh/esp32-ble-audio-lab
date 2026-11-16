@@ -1,0 +1,10 @@
+menu "BLE Audio"
+
+    config BAP_BLE_SECURITY
+        bool "BLE 配對與加密（LE Secure Connections + bonding）"
+        default y
+        help
+            ADR 0012。關閉時所有 characteristic 不要求加密、也不配對，
+            電子紙狀態列顯示「不安全」。只用在跟配對無關的測試（例如長時間串流）。
+
+endmenu

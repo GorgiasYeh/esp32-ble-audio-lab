@@ -42,6 +42,10 @@ private struct DeviceTab: View {
                     }
                 }
 
+                if s.linkKind == .ble {
+                    PairingSection(setup: rx.setup)
+                }
+
                 if s.linkKind == .virtual {
                     Section("虛擬裝置（裝置本身的操作）") { VirtualDevicePanel(model: panel) }
                 }
@@ -213,6 +217,13 @@ private struct DiagnosticsTab: View {
                     Text("依 ble-gatt.md 逐條驗收目前連線的裝置（虛擬裝置、mac-sim 或 ESP32）。裝置要在待機；會錄約 3 秒的測試段，驗完只刪除那一段，其他檔案不動。板子到貨後先跑這個。")
                         .font(.caption).foregroundStyle(.secondary)
                 }
+                Section("配對（ADR 0012）") {
+                    Row("已設定的裝置", s.setupDevice ?? "—")
+                    Button("移除裝置並重新設定", role: .destructive) { rx.resetSetup() }
+                        .disabled(!AccessorySetup.isAvailable)
+                    Text("只清 iPhone 這邊（移除配件與綁定），再打開選擇器。裝置那邊用「連線設定 > 重置」清。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 Section("系統") {
                     Toggle("前景時保持螢幕常亮", isOn: $keepScreenOn)
                     Row("App 狀態", s.appState)
@@ -250,6 +261,57 @@ struct Row: View {
             Text(title)
             Spacer()
             Text(value).foregroundStyle(highlight ? .red : .secondary).multilineTextAlignment(.trailing)
+        }
+    }
+}
+
+// MARK: - 配對（ADR 0012）
+
+/// 裝置頁的配對區：首次設定、解除配對、兩邊不一致時的提示。
+private struct PairingSection: View {
+    @EnvironmentObject var rx: RxController
+    @ObservedObject var setup: AccessorySetup
+    @State private var confirmUnpair = false
+
+    var body: some View {
+        let s = rx.snapshot
+        Section("配對") {
+            if s.pairingLost {
+                Label("裝置已重置或已移除這支手機", systemImage: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.orange)
+                Text("在裝置上：資訊頁 → 連線設定 → 配對新手機，再按下方「重新設定」。")
+                    .font(.caption).foregroundStyle(.secondary)
+                Button("重新設定") { rx.resetSetup() }.disabled(!AccessorySetup.isAvailable)
+            } else if s.pairingFailed {
+                Label("配對沒有完成", systemImage: "lock.trianglebadge.exclamationmark")
+                    .foregroundStyle(.orange)
+                Text("裝置可能不在可配對狀態：資訊頁 → 連線設定 → 配對新手機，再連一次。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if let name = s.setupDevice {
+                Row("裝置", name)
+                Button("解除配對", role: .destructive) { confirmUnpair = true }
+                    .disabled(s.unpairing)
+                    .confirmationDialog("解除配對？", isPresented: $confirmUnpair, titleVisibility: .visible) {
+                        Button("解除配對", role: .destructive) { rx.unpairDevice() }
+                    } message: {
+                        Text("裝置與這支 iPhone 都會刪掉配對資料；要再用需重新設定。裝置上的錄音不受影響。")
+                    }
+            } else if AccessorySetup.isAvailable {
+                Button(setup.pickerShown ? "選擇器開啟中…" : "新增裝置") { rx.addDevice() }
+                    .disabled(setup.pickerShown)
+                Text("裝置要在可配對狀態（第一次開機，或資訊頁 → 連線設定 → 配對新手機）。mac-sim 也從這裡新增。")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else {
+                Text("模擬器沒有配件選擇器（也沒有藍牙），請用虛擬裝置。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if s.setupDevice == nil, s.linkReady, !RxController.accessoryOnly {
+                Button("解除配對（開發模式）", role: .destructive) { rx.unpairDevice() }.disabled(s.unpairing)
+            }
+            if let e = setup.lastError {
+                Text(e).font(.caption).foregroundStyle(.red)
+            }
         }
     }
 }

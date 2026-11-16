@@ -176,6 +176,57 @@ P2 前的待決事項已全部定案。
 - 2026-11-13（USB 供電，只有降頻、沒有輕睡眠）：觸控換段 / 暫停、PWR 退出、錄音含標記、App 同步、長按關機都正常。每次離開待機都馬上換回 30 ms 連線，回到待機後約 0.3–1.6 s 換成 125 ms / latency 4。log 裡的 `i2s_channel_disable … not been enabled` 在這次修改前就有（全雙工 I2S 關閉另一個方向時印出），無害。
 - 2026-11-13：USB 供電時長按關機後又自己開機。原因是 1.5 s 就觸發關機、手還按著，deep sleep 被同一個 PWR 低電位立刻喚醒。改成等 PWR 放開才睡；開機 log 印開機原因。修正後實測關機 13 分鐘都沒有自己醒來。
 
+## E1.7 配對與加密（ADR 0012）
+### P1 配對 + 綁定 + 加密 characteristic + 配對畫面
+- [x] `bap_device` 配對畫面：數字比對、PWR 短按確認 / 長按取消、25 s 逾時、錄音 / 播放中拒絕；host 測試 `CPairingTests`（6 項）
+- [x] NimBLE：SC only、DisplayYesNo、bonding（NVS，最多 3 支，滿了刪最舊）；Control / Status 要求加密 + 認證；未加密不送任何 notify；連上後主動 Security Request
+- [x] 電子紙配對畫面（進入時全刷）；`menuconfig` 的 `BAP_BLE_SECURITY`（預設開，關閉時狀態列顯示「不安全」）
+- [ ] 序列埠 `bonds` / `bonds clear`：等 e-stage-todo 分支的 `testcmd.c` 合併後接上（`ble_bonds_log()` / `ble_bonds_clear()` 已備好）
+- [x] 實機：iPhone 第一次連線兩邊顯示同一組數字，確認後連線正常（2026-11-16）
+- [x] 實機：重開機、走遠再回來自動重連，不再比對（2026-11-16：supervision timeout 斷線、燒錄後重開機都自動重連並加密）
+- [ ] 實機：未配對的工具（LightBlue）讀 Status / 寫 Control 失敗、收不到 notify
+- [ ] 實機：裝置上長按取消、逾時 → 手機顯示配對失敗；錄音中的配對要求被拒絕
+- [ ] 整檔讀回速度與加密前比較（E1 約 47 KB/s）
+
+**驗收**：陌生裝置讀寫不到資料；iPhone 數字比對一次後自動重連。
+**結果**：
+- 2026-11-16（iPhone 14 Pro，App 未修改）：連上後裝置主動 Security Request，iPhone 立刻跳出配對；兩邊都是 602336，PWR 確認後加密完成：認證、綁定、金鑰 16 bytes，NVS 存下 1 / 3。MTU 527、2M PHY 與加密前相同。
+- 發現：配對時連線已被待機省電切到 125 ms / latency 4，確認後約 3 s 才完成加密 → 改成未加密前維持快速連線參數。log 的畫面名稱少了「配對」→ 已補。
+- 2026-11-16 續（同一份 log，`recordings/pair-p1.log`）：斷線（0x208 supervision timeout）後 iPhone 自動重連，連上約 1 ms 就用舊金鑰加密完成，**不再數字比對**（重開機後重連尚未測）。
+- 發現：連上就送的 Security Request 跟 iPhone 自己發起的加密撞在一起，30 s 後 SMP 逾時（ENC_CHANGE status=13），連線本身沒斷 → 改成連上 1.5 s 後還沒加密才送（`SECREQ_MS`）。待下次燒錄確認不再出現。
+- 2026-11-16 P2 第一次燒錄**開機就當機**（LoadProhibited 迴圈）：`bap_device_create` 在 `ble_start` 之前就問綁定數，NimBLE 的 store 鎖還沒建立 → `ble_bond_count` 在 NimBLE 就緒前回 1（不可配對），就緒時 `on_sync` 通知 `bonds_changed` 重新讀。host 測試抓不到（devsim 的綁定數是普通變數）。log：`recordings/pair-p2.log`。
+
+### P2 配對模式、只認已綁定、廣播旗標、重置
+- [x] `bap_device`：出廠 / 已綁定・一般 / 配對模式（3 分鐘）；資訊頁下方「連線設定」→ 配對新手機、重置（確認頁，只清配對、錄音保留）；可配對時 LED 雙閃；host 測試 `CPairingModeTests`（6 項）
+- [x] NimBLE：連線名額 2（先到先用，第二條加密完成就斷開）；10 s 內沒加密就踢除（配對中延長）；不可配對時拒絕新配對、REPEAT_PAIRING 忽略
+- [x] 廣播：service UUID + 名稱 `BLEAudio-XXXX`；**拿掉了 manufacturer data**（見 P3 結果）；變成可配對時重新快速廣播
+- [x] 電子紙：等待配對、連線設定、重置確認（Mac 預覽確認版面）
+- [x] 編譯：安全開 / 關兩種設定都過（2026-11-16）
+- [ ] 實機：一般模式下第二支手機 / LightBlue 讀寫不到、也卡不住名額（10 s 被踢）
+- [ ] 實機：配對模式加第二支手機；第一支在用時第二支被斷開、第一支斷線後第二支自動連上
+- [x] 實機：重置 → 回到出廠（等待配對畫面）、錄音還在；觸控「連線設定」條的位置（`TOUCH_Y_FLIP = 0` 正確，下緣 y ≈ 190）
+
+### P3 App 首次設定（AccessorySetupKit）、解除配對、異常恢復
+- [x] 協定 v0.3：Control `0x06 unpair`（golden vector 兩邊共用、C / Swift 測試全過）；裝置回 ok 後 300 ms 刪掉這支手機的綁定
+- [x] mac-sim：characteristic 要求加密（`--no-security` 可關）；收到 `unpair` 時斷線
+- [x] App：部署目標 iOS 18；Info.plist `NSAccessorySetupKitSupports` / `NSAccessorySetupBluetoothServices`；`AccessorySetup`（選擇器、移除配件）；BLELink 設定後只連那一台（`retrievePeripherals(withIdentifiers:)`，不掃描）
+- [x] App：裝置頁「新增裝置 / 解除配對」、配對失敗與「裝置已重置」提示（`CBError.peerRemovedPairingInformation` → 停止自動重連）；診斷頁「移除裝置並重新設定」
+- [x] 編譯：iOS 模擬器與實機目標都過（未簽章）；模擬器沒有配件選擇器，只能看到開發模式
+- [x] 實機：App 從零設定（選擇器 → 數字比對 → 自動連上）（2026-11-16，測試版與正式 App 都過）
+- [x] 實機：App 解除配對 → 兩邊都清掉 → 重新設定（2026-11-16）
+- [x] 實機：裝置重置 → App 顯示「裝置已重置」（`peerRemovedPairingInformation`，停止自動重連）→ 重新設定成功
+- [ ] 實機：iPhone 設定裡移除配件 → 裝置配對模式重新加
+- [ ] 實機：`ProtocolSelfTest` 22 項在加密連線下全過
+- [x] 正式 App 只用 AccessorySetupKit（拿掉一般藍牙權限；沒選過裝置就不掃描）
+
+**結果**（2026-11-16，iPhone 14 Pro，log `recordings/pair-p2b.log`、`pair-p2c.log`、`pair-p3.log`）：
+- 重置：板子清除綁定、錄音保留、回到等待配對；App 立刻收到 `Peer removed pairing information`，顯示「裝置已重置」並停止重連。
+- 選擇器第一次打不開：App 有一般藍牙權限又有 CBCentralManager 在運作 → "CBManagers active with global permissions" → 打開選擇器前先暫停 BLELink。
+- 選擇器打開後**找不到板子**（忘記裝置、測試版只用 AccessorySetupKit 都一樣）；同時間 mac-sim 找得到 → 差別在廣播 → 拿掉 company `0xFFFF` 的 manufacturer data 後立刻找到。
+- 選擇器配對：板子顯示數字、PWR 確認 → 綁定 1 / 3 → 選擇器斷線 → App 用 `bluetoothIdentifier` 連上並直接加密，getInfo / setTime / getStatus 正常。
+- 解除配對（測試版 App）：板子刪綁定、回到出廠；App 移除配件成功，但逾時又呼叫一次 `removeAccessory` → 顯示 "Unable to remove accessory"（已修：只處理一次）。同時發現正式 App 靠舊的一般藍牙權限在背景掃描並連上板子（已修：`scanWithoutTarget = false`）。
+- 正式 App（只用 AccessorySetupKit、原地更新保留錄音）：新增裝置 → 數字比對 → 綁定 1 / 3 → 用 identifier 連上、直接加密，指令正常。
+
 ## E2 收音
 - [ ] ES8311 設定 16kHz / 16-bit / 單聲道，錄 WAV 到 SD
 - [ ] 三種情境各錄 3 分鐘：近距離講話、桌上 1.5m 外講話、房間播 Podcast

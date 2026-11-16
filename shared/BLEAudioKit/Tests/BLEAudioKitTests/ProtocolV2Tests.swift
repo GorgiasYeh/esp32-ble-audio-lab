@@ -19,7 +19,7 @@ final class ProtocolV2Tests: XCTestCase {
 
     func testCommandRoundTrip() {
         let all: [Command] = [
-            .getInfo, .startRecording, .stopRecording, .getStatus, .addMarker,
+            .getInfo, .startRecording, .stopRecording, .getStatus, .addMarker, .unpair,
             .setTime(unix: 1_762_400_000, tzOffsetMin: -300),
             .resend(session: 1, fromSeq: 0, toSeq: 0),
             .listFiles(startIndex: 14),

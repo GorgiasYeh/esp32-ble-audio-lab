@@ -1,11 +1,13 @@
 // mac-sim：在 Mac 上模擬 ESP32 BLE 音訊裝置。
-// 用法：./run.sh [--autostart] [--wav 檔案路徑]；執行中按 p / l / t 操作裝置（h 看說明）
+// 用法：./run.sh [--autostart] [--wav 檔案路徑] [--no-security]；執行中按 p / l / t 操作裝置（h 看說明）
+// 預設要求加密（ADR 0012）：iPhone 第一次連線會跳出系統配對，Mac 上也會出現確認對話框。
 import Foundation
 
 let args = CommandLine.arguments
 let autostart = args.contains("--autostart")
 let wav = args.firstIndex(of: "--wav").flatMap { $0 + 1 < args.count ? URL(fileURLWithPath: args[$0 + 1]) : nil }
-let simulator = Simulator(autostart: autostart, wav: wav)
+let secure = !args.contains("--no-security")
+let simulator = Simulator(autostart: autostart, wav: wav, secure: secure)
 
 signal(SIGINT, SIG_IGN)
 let sigint = DispatchSource.makeSignalSource(signal: SIGINT, queue: .main)

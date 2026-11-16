@@ -25,12 +25,18 @@ typedef enum {
     BAP_SCREEN_SYNCING,
     BAP_SCREEN_INFO,
     BAP_SCREEN_PLAYING,  // 本機試聽（ADR 0010）
+    BAP_SCREEN_PAIRING,  // 數字比對配對（ADR 0012）
+    BAP_SCREEN_SETTINGS, // 連線設定：配對新手機 / 重置（從資訊頁下方進入）
+    BAP_SCREEN_RESET,    // 重置確認（清除所有配對，錄音保留）
 } bap_screen_t;
 
-/// 觸控位置：畫面左右三等分（播放器：上一段 / 暫停 / 下一段）。其他畫面不分區。
+/// 配對畫面的階段（ADR 0012）：比對數字 → 已確認、等手機 → 成功 / 失敗（顯示 2 s 後回原畫面）。
+typedef enum { BAP_PAIR_NONE, BAP_PAIR_CONFIRM, BAP_PAIR_WAITING, BAP_PAIR_OK, BAP_PAIR_FAILED } bap_pair_phase_t;
+
+/// 觸控位置：畫面左右三等分（播放器：上一段 / 暫停 / 下一段）。需要更細的位置用 bap_device_touch_point()。
 typedef enum { BAP_TOUCH_CENTER, BAP_TOUCH_LEFT, BAP_TOUCH_RIGHT } bap_touch_zone_t;
 
-typedef enum { BAP_LED_OFF, BAP_LED_ON, BAP_LED_SLOW_BLINK, BAP_LED_SYNC_PULSE } bap_led_t;
+typedef enum { BAP_LED_OFF, BAP_LED_ON, BAP_LED_SLOW_BLINK, BAP_LED_SYNC_PULSE, BAP_LED_PAIR_BLINK } bap_led_t;
 
 /// 畫面模型（docs/research/device-ux.md）。內容有變才呼叫 ui_changed；怎麼畫、全刷或局刷由韌體決定。
 typedef struct {
@@ -51,6 +57,12 @@ typedef struct {
     bool play_paused;
     uint16_t play_index;    // 播放中：第幾段（1 = 最新）
     uint16_t play_count;    // 播放中：裝置上共幾段（未同步 + 已同步保留）
+    uint8_t pair_phase;     // bap_pair_phase_t（配對畫面）
+    uint32_t pair_code;     // 6 位數配對碼（0–999999）
+    uint8_t pair_seconds;   // 比對剩餘秒數，以 10 s 為單位（倒數每 10 s 局刷一次）
+    bool pairable;          // 接受新手機配對（出廠或配對模式）：待機畫面改成「等待配對」
+    uint8_t pair_mode_minutes; // 配對模式剩餘分鐘（無條件進位）；出廠狀態為 0（不逾時）
+    uint8_t bonds;          // 已綁定的手機數（資訊頁、連線設定）
 } bap_ui_t;
 
 typedef struct {
@@ -87,6 +99,17 @@ typedef struct {
     /// 長按關機（韌體進 deep sleep、停止廣播）。
     void (*power_off)(void *ctx);
     void (*log)(void *ctx, const char *msg);
+    /// 數字比對的回覆（ADR 0012）：使用者按 PWR 確認 = true；長按取消、逾時、忙碌中 = false。
+    /// 每個 bap_device_pairing_request 剛好回覆一次。
+    void (*pairing_reply)(void *ctx, bool accept);
+    /// 已綁定的手機數（NVS）。NULL 時視為 0（出廠）。
+    int (*bond_count)(void *ctx);
+    /// 是否接受新的配對（出廠或配對模式）；has_bonds 給廣播旗標用。狀態改變才呼叫。
+    void (*set_pairable)(void *ctx, bool pairable, bool has_bonds);
+    /// 重置：清除所有綁定（錄音保留）。
+    void (*clear_bonds)(void *ctx);
+    /// unpair 指令的回應送出後：刪除目前這支手機的綁定並斷線。完成後呼叫 bap_device_bonds_changed()。
+    void (*unpair_current)(void *ctx);
 } bap_device_ops_t;
 
 typedef struct {
@@ -101,6 +124,10 @@ typedef struct {
     int max_files;              // 最多記幾段未同步的錄音；已同步保留的段也最多這麼多
     uint64_t min_free_bytes;    // 剩餘空間低於此值時，從最舊的已同步段開始刪（ADR 0010）
     uint32_t auto_off_ms;       // 待機且沒有連線滿這麼久就自動關機；0 = 不自動關機（ADR 0011）
+    uint32_t pair_confirm_ms;   // 配對碼等使用者確認的時間（SMP 本身 30 s 逾時，要比它短）
+    uint32_t pair_result_ms;    // 「已配對 / 配對失敗」顯示多久
+    uint32_t pair_mode_ms;      // 配對模式多久後自動結束（ADR 0012：3 分鐘）
+    uint32_t settings_page_ms;  // 連線設定 / 重置確認沒有操作多久後返回
 } bap_device_config_t;
 
 typedef struct bap_device bap_device_t;
@@ -126,8 +153,16 @@ void bap_device_long_press(bap_device_t *dev);
 /// 觸控（不分區，等於 BAP_TOUCH_CENTER）。
 void bap_device_touch(bap_device_t *dev);
 void bap_device_touch_at(bap_device_t *dev, bap_touch_zone_t zone);
+/// 觸控座標（0–199，x 小 = 左、y 小 = 上）。資訊頁下方 40 px 進入連線設定；連線設定頁分左右兩半。
+void bap_device_touch_point(bap_device_t *dev, int x, int y);
 /// 試聽播完（韌體的播放 task 讀到檔尾）：自動接著播下一段（較舊），沒有了就回待機。
 void bap_device_play_finished(bap_device_t *dev);
+/// 配對（ADR 0012）：BLE 要求數字比對時呼叫，code = 6 位數。不接受配對、錄音 / 播放中直接回覆拒絕。
+void bap_device_pairing_request(bap_device_t *dev, uint32_t code);
+/// 配對結束（成功或失敗，含斷線）。沒有在配對時忽略（已綁定手機的重新加密不經過這裡）。
+void bap_device_pairing_done(bap_device_t *dev, bool ok);
+/// 綁定在裝置邏輯以外改變了（unpair 完成、序列埠清除）：重新讀 bond_count。
+void bap_device_bonds_changed(bap_device_t *dev);
 /// 低電量 / 儲存錯誤等自動停止。
 void bap_device_auto_stop(bap_device_t *dev, bap_stop_reason_t reason);
 
