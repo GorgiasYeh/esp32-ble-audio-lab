@@ -1,6 +1,6 @@
 # MagSafe 外殼（第一版，配置 A）
 
-決策與理由：`docs/decisions/0012-magsafe-case-layout.md`。
+決策與理由：`docs/decisions/0015-magsafe-case-layout.md`。
 
 ## 產生模型
 ```bash

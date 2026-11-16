@@ -1,6 +1,6 @@
 """MagSafe 外殼（配置 A：電池疊在板子上、保留排母）。
 
-決策：docs/decisions/0012-magsafe-case-layout.md
+決策：docs/decisions/0015-magsafe-case-layout.md
 尺寸：docs/hardware/measurements.md、docs/hardware/iphone-14-pro-magsafe.md
 
 座標（看板子背面，跟板子背面照片同方向）：

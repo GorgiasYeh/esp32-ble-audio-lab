@@ -1,7 +1,7 @@
 # 外殼代印：怎麼挑、大概多少錢
 
 - 日期：2026-11-15
-- 對象：`case/out/front_shell.stl`、`case/out/back_cover.stl`（決策 0012，配置 A）
+- 對象：`case/out/front_shell.stl`、`case/out/back_cover.stl`（決策 0015，配置 A）
 - **所有價格都是估計**，網路上找不到可靠的固定價目表；實際以上傳 STL 拿到的報價為準。匯率以 1 USD ≈ 32 NT$ 估。
 
 ## 零件數據（模型算出）
