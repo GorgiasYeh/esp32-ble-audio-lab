@@ -10,6 +10,8 @@ case/.venv/bin/python case/magsafe_case.py   # 產生 out/*.stl，並做干涉�
 case/.venv/bin/python case/preview.py        # 產生 out/preview.png
 case/.venv/bin/python case/assembly_steps.py # 產生組裝步驟圖、爆炸圖
 case/.venv/bin/python case/section.py        # 產生剖面圖
+case/slice.sh                                # 切片（MK3S+、PETG）
+case/.venv/bin/python case/printability.py   # 可列印性檢查（懸空、薄壁、窄縫）
 ```
 所有尺寸在 `magsafe_case.py` 開頭；標「估」的是從照片推算，試印後校正。
 
@@ -25,6 +27,18 @@ case/.venv/bin/python case/section.py        # 產生剖面圖
 - PLA 或 PETG，層高 0.2，噴嘴 0.4，不需支撐（側壁開孔頂部是小跨距橋接）。
 - STL 是通用格式：任何 FDM 印表機都能用，先在切片軟體（Bambu Studio、OrcaSlicer、PrusaSlicer、Cura）轉成該機器的 G-code。
 - 配合間隙 `FIT = 0.25`（印表機精度不確定，先放寬）；太鬆會晃就改 0.15–0.2，太緊塞不進就改 0.3。光固化（樹脂）機也能印，但尺寸會略大、比較脆，間隙要另外調。
+
+## 可列印性檢查（`printability.py`）
+逐層切片找：比 1 條線（0.45）薄會消失的地方、比 2 條線（0.9）薄的地方、比 0.5 窄會黏起來的縫、朝下的懸空面，並讀 G-code 裡切片軟體實際產生的懸空外牆與橋接。
+
+2026-11-16 結果（已修正後）：
+- **已修**：外殼轉角壁厚只有 0.05 mm（`OUT_R` 6 → 3，變 1.29 mm）；BAT 插頭凹槽打穿磁吸環凹槽（超出環內圈的部分改淺）；背蓋定位邊在螺柱旁留下印不出來的細片（整塊切掉）；PWR 自由端縫 0.5 → 0.6。
+- **刻意保留、可以接受**：
+  - PWR 舌片 0.8 mm（設計上就是兩條線）；喇叭定位框壁 0.8；SD 指甲槽處側壁 0.9。
+  - 背蓋磁吸環凹槽頂是 4 mm 寬的環形橋接（表面會比較粗，貼紙還是貼得住）。
+  - 側壁開孔頂（USB-C 約 9 mm、SD 約 12 mm）、PWR 上縫頂約 10 mm 橋接；舌片底面懸空約 10 mm（縫已放寬）。
+  - 幾處 0.4 mm 窄縫（上側定位肋與螺柱之間、背蓋定位邊與壓板柱之間）：印出來會黏在一起，不影響功能。
+  - BAT 凹槽與磁吸環凹槽之間的隔牆只有 0.5 mm、一層高；再寬就會撞到插頭。
 
 ## 板子怎麼固定
 板子不鎖螺絲，是被夾住的（見 `out/section.png`）：

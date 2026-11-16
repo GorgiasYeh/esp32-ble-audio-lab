@@ -28,7 +28,8 @@ set_circular_segments(64)
 # ---------------------------------------------------------------------------
 OUT_W = 57.0            # 外殼寬（X）
 OUT_H = 57.0            # 外殼高（Y）
-OUT_R = 6.0             # 外殼圓角
+OUT_R = 3.0             # 外殼圓角。轉角對角線壁厚 = √2·WALL − (OUT_R − INNER_R)(√2−1)：
+                        # 6.0 時只剩 0.05 mm（印出來轉角會破），3.0 → 1.29 mm
 WALL = 1.5              # 側壁厚
 INNER_R = 1.0           # 內腔圓角（太大會頂到板子角落）
 FRONT_T = 1.0           # 正面壁厚（螢幕窗那面）
@@ -89,7 +90,7 @@ BOOT_HOLE_D = 2.0       # BOOT：圓形針孔（燒錄才用，用 SIM 卡針按
 PWR_TAB_FREE = 1.75     # 自由端超出按鍵中心多少（Y，往下）
 PWR_TAB_LEN = 10.25     # 舌片長（自由端 → 轉軸，Y）；轉軸約在 Y 21.5，離 BOOT 孔還有 1 mm
 PWR_TAB_H = 5.0         # 舌片高（Z），以按鍵高度為中心
-PWR_SLOT = 0.5          # 自由端的縫寬（直的縫，印得很乾淨）
+PWR_SLOT = 0.6          # 自由端的縫寬（0.5 剛好卡在會被擠出料黏起來的邊緣）
 # 上下兩條橫縫是懸空印的（列印時舌片底面只有轉軸那端有支撐，約 10 mm 懸臂；上縫頂是 10 mm 橋接），
 # PETG 會往下垂一點，縫太窄會黏住，所以放寬。
 PWR_SLOT_TOP = 0.8      # 上縫
@@ -272,8 +273,14 @@ def back_cover():
         rrect(iw - 2 * RIM_T, ih - 2 * RIM_T, max(ir - RIM_T, 0.5)), RIM_H + 0.2
     ).translate((RIM_T, RIM_T, -0.1))
     rim = rim.translate((WALL + FIT, WALL + FIT, z0 - RIM_H))
-    for (x, y) in SCREWS:   # 讓開螺柱
-        rim -= cyl(x, y, z0 - RIM_H - 0.1, z0 + 0.1, BOSS_D + 2 * FIT + 0.4)
+    for (x, y) in SCREWS:   # 讓開螺柱：圓形讓位，再把圓到轉角之間整塊切掉（不然會留下印不出來的細片）
+        d = BOSS_D + 2 * FIT + 0.4
+        rim -= cyl(x, y, z0 - RIM_H - 0.1, z0 + 0.1, d)
+        xa, xb = (x, OUT_W) if x > CENTER[0] else (0, x)
+        ya, yb = (y, OUT_H) if y > CENTER[1] else (0, y)
+        rim -= box(xa, y - d / 2, z0 - RIM_H - 0.1, xb, y + d / 2, z0 + 0.1)
+        rim -= box(x - d / 2, ya, z0 - RIM_H - 0.1, x + d / 2, yb, z0 + 0.1)
+        rim -= box(xa, ya, z0 - RIM_H - 0.1, xb, yb, z0 + 0.1)
     plate += rim
 
     # 壓板子的柱子（落在板子四個鎖孔的銅墊上）
@@ -282,7 +289,13 @@ def back_cover():
 
     # 插頭凹槽（磁吸環內圈裡面，不會切到磁鐵）
     for (px0, py0), (px1, py1) in PLUG_POCKETS:
-        plate -= box(px0, py0, z0 - RIM_H - 1, px1, py1, TOTAL_T - POCKET_SKIN)
+        pocket = box(px0, py0, z0 - RIM_H - 1, px1, py1, TOTAL_T - POCKET_SKIN)
+        # 凹槽底（離背面 0.6）比磁吸環凹槽（深 0.8）淺：超出環內圈的部分會打穿。
+        # 環內圈再往內 0.5 以外的部分，凹槽改淺，底部留在環凹槽上方 POCKET_SKIN。
+        # （隔牆只有 0.5、一層高；再加寬就會撞到 BAT 插頭，插頭角落剛好在環內圈邊上）
+        inner = cyl(*CENTER, z0 - RIM_H - 2, TOTAL_T + 1, RING_ID - RING_FIT - 1.0)
+        shallow = box(px0, py0, z0 - RIM_H - 1, px1, py1, TOTAL_T - RING_T - POCKET_SKIN)
+        plate -= (pocket ^ inner) + (shallow - inner)
 
     # 排母開孔
     (hx0, hy0), (hx1, hy1) = HEADER
