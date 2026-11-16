@@ -35,8 +35,9 @@
 // 上下方向（資訊頁下方「連線設定 ›」用，ADR 0012）：待實機確認；1 = 座標大的是上面
 #define TOUCH_Y_FLIP 0
 
-// LED_G：極性待 E1（假設高 = 亮）
+// LED_G：低電位 = 亮（2026-11-15 實測：原本假設高 = 亮，結果錄音時滅、待機時亮）
 #define PIN_LED GPIO_NUM_3
+#define LED_ON_LEVEL 0
 
 // SD 卡：SDMMC 1-bit（範例 04_SD_Card）
 #define PIN_SD_CLK GPIO_NUM_39
@@ -61,4 +62,16 @@ void board_touch_start(touch_cb_t cb);
 void board_led_set(bool on);
 /// 掛載 SD 卡並建立 REC_DIR。
 bool board_sd_mount(void);
+bool board_sd_mounted(void);
+/// 執行中插拔 SD 卡（ADR 0014）：沒掛載就試著掛載、已掛載就用 CMD13 確認卡還在（不在就卸載）。
+/// 最多每 2 秒真的試一次。掛載狀態有變回 true（呼叫端要請 bap_device 重新掃描）。
+/// 呼叫端負責確定沒有開著的錄音 / 播放檔。
+bool board_sd_check(void);
 uint64_t board_sd_free_bytes(void);
+
+/// 電池電壓（mV，BAT_ADC ×2；失敗回 -1）。接 USB 沒電池時量到的是充電 IC 的輸出。
+int board_battery_mv(void);
+uint8_t board_battery_percent(int mv);
+/// PCF85063（存 UTC）。要在 audio_init 之後（I2C 匯流排由 codec_board 建立）。時間無效回 false。
+bool board_rtc_read(uint32_t *unix_utc);
+void board_rtc_write(uint32_t unix_utc);

@@ -13,7 +13,10 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/stream_buffer.h"
 #include "freertos/task.h"
+#include "esp_heap_caps.h"
+#include <sys/stat.h>
 
 static const char *TAG = "audio";
 
@@ -21,7 +24,7 @@ static const char *TAG = "audio";
 #define FRAME_SAMPLES (SAMPLE_RATE / 50)  // 20 ms = 320 samples
 // 官方 08_Audio_Test 以雙聲道開啟錄音；ES8311 只有一路 ADC，取左聲道。哪一聲道有訊號待 E2 確認。
 #define CAPTURE_CHANNELS 2
-#define OPUS_BITRATE 24000
+#define OPUS_BITRATE 24000  // 預設；串口 `bitrate` 指令可改（E3 位元率比較），下一段錄音生效
 #define OPUS_COMPLEXITY 5  // E3 量測 CPU 後再調
 #define MIC_GAIN_DB 30.0f  // codec_board 預設值；E2 依實測調整
 #define PLAY_VOLUME 80     // 0–100（100 = ES8311 DAC 0 dB）；配合 PLAY_GAIN，實測 80 合適
@@ -40,6 +43,74 @@ static TaskHandle_t s_task;
 static volatile bool s_capturing;
 static uint32_t s_frames, s_max_us, s_overruns;
 static uint64_t s_total_us;
+static volatile int s_bitrate = OPUS_BITRATE;
+
+// ---------------------------------------------------------------- WAV 錄音（E2：與 Opus 同時寫原始 PCM）
+// 音訊 task 只把 PCM 丟進 PSRAM 的 stream buffer，寫 SD 交給另一個 task，SD 偶爾卡幾百 ms 也不會讓 I2S 溢位。
+#define WAV_SB_BYTES (128 * 1024)  // 約 4 秒的 16 kHz / 16-bit 單聲道
+#define WAV_EV_OPEN 1u
+#define WAV_EV_CLOSE 2u
+static StreamBufferHandle_t s_wav_sb;
+static TaskHandle_t s_wav_task;
+static volatile bool s_wav_enabled;
+static char s_wav_path[64];
+static volatile uint32_t s_wav_dropped;  // stream buffer 滿而丟掉的 bytes
+static bool s_wav_active;              // 只在音訊 task 上讀寫：這段錄音有沒有寫 WAV
+
+static void wav_header(uint8_t *h, uint32_t data_bytes) {
+    const uint32_t rate = SAMPLE_RATE, byte_rate = SAMPLE_RATE * 2, riff = 36 + data_bytes, fmt_len = 16;
+    const uint16_t pcm = 1, ch = 1, align = 2, bits = 16;
+    memcpy(h, "RIFF", 4); memcpy(h + 4, &riff, 4); memcpy(h + 8, "WAVEfmt ", 8);
+    memcpy(h + 16, &fmt_len, 4); memcpy(h + 20, &pcm, 2); memcpy(h + 22, &ch, 2); memcpy(h + 24, &rate, 4);
+    memcpy(h + 28, &byte_rate, 4); memcpy(h + 32, &align, 2); memcpy(h + 34, &bits, 2);
+    memcpy(h + 36, "data", 4); memcpy(h + 40, &data_bytes, 4);
+}
+
+static void wav_task(void *arg) {
+    (void)arg;
+    static uint8_t chunk[4096];
+    FILE *f = NULL;
+    uint32_t written = 0;
+    for (;;) {
+        uint32_t ev = 0;
+        xTaskNotifyWait(0, UINT32_MAX, &ev, f ? pdMS_TO_TICKS(100) : portMAX_DELAY);
+        if (ev & WAV_EV_OPEN) {
+            if (f) fclose(f);
+            mkdir("/sdcard/wav", 0777);
+            f = fopen(s_wav_path, "wb");
+            written = 0;
+            s_wav_dropped = 0;
+            uint8_t h[44];
+            wav_header(h, 0);
+            if (f) fwrite(h, 1, sizeof h, f);
+            ESP_LOGI(TAG, "WAV 開始：%s%s", s_wav_path, f ? "" : "（開檔失敗）");
+        }
+        size_t n;
+        while ((n = xStreamBufferReceive(s_wav_sb, chunk, sizeof chunk, 0)) > 0) {
+            if (f && fwrite(chunk, 1, n, f) == n) written += n;
+        }
+        if ((ev & WAV_EV_CLOSE) && f) {
+            uint8_t h[44];
+            wav_header(h, written);
+            fseek(f, 0, SEEK_SET);
+            fwrite(h, 1, sizeof h, f);
+            fclose(f);
+            f = NULL;
+            ESP_LOGI(TAG, "WAV 結束：%s，%u bytes（%.1f s），溢出丟掉 %u bytes", s_wav_path, (unsigned)written,
+                     written / (SAMPLE_RATE * 2.0), (unsigned)s_wav_dropped);
+        }
+    }
+}
+
+void audio_set_wav(bool on) { s_wav_enabled = on; }
+bool audio_wav_enabled(void) { return s_wav_enabled; }
+
+void audio_set_next_session(uint32_t session) {
+    snprintf(s_wav_path, sizeof s_wav_path, "/sdcard/wav/S%lu.wav", (unsigned long)session);
+}
+
+void audio_set_bitrate(int bps) { s_bitrate = bps; }
+int audio_bitrate(void) { return s_bitrate; }
 
 static bool open_encoder(void) {
     if (s_enc) {
@@ -50,7 +121,7 @@ static bool open_encoder(void) {
     cfg.sample_rate = SAMPLE_RATE;
     cfg.channel = 1;
     cfg.bits_per_sample = 16;
-    cfg.bitrate = OPUS_BITRATE;
+    cfg.bitrate = s_bitrate;
     cfg.frame_duration = ESP_OPUS_ENC_FRAME_DURATION_20_MS;
     cfg.application_mode = ESP_OPUS_ENC_APPLICATION_VOIP;
     cfg.complexity = OPUS_COMPLEXITY;
@@ -63,7 +134,7 @@ static bool open_encoder(void) {
     }
     int in_size = 0, out_size = 0;
     esp_opus_enc_get_frame_size(s_enc, &in_size, &out_size);
-    ESP_LOGI(TAG, "Opus：輸入 %d bytes / frame，輸出上限 %d bytes", in_size, out_size);
+    ESP_LOGI(TAG, "Opus：%d bps、輸入 %d bytes / frame，輸出上限 %d bytes", s_bitrate, in_size, out_size);
     return true;
 }
 
@@ -171,7 +242,17 @@ static void audio_task(void *arg) {
     static int16_t raw[FRAME_SAMPLES * CAPTURE_CHANNELS];
     static int16_t mono[FRAME_SAMPLES];
     static uint8_t out[512];
+    bool rec_open = false;
     for (;;) {
+        if (!s_capturing && rec_open) {
+            // 停止：不論停止旗標是在讀取中還是編碼中被設的，都在這裡統一收尾（之前只在讀完後檢查，
+            // 停止剛好落在 7.5 ms 的編碼期間就會跳過關檔，WAV 沒有結束；2026-11-15 實測）
+            esp_codec_dev_close(s_rec);
+            if (s_wav_active) xTaskNotify(s_wav_task, WAV_EV_CLOSE, eSetBits);
+            s_wav_active = false;
+            rec_open = false;
+            ESP_LOGI(TAG, "停止擷取");
+        }
         if (!s_capturing) {
             if (!s_play_req) ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
             if (s_play_req && !s_capturing) {
@@ -187,19 +268,25 @@ static void audio_task(void *arg) {
                 continue;
             }
             esp_codec_dev_set_in_gain(s_rec, MIC_GAIN_DB);
-            ESP_LOGI(TAG, "開始擷取");
+            rec_open = true;
+            s_wav_active = s_wav_enabled && s_wav_sb && s_wav_path[0];
+            if (s_wav_active) {
+                xStreamBufferReset(s_wav_sb);
+                xTaskNotify(s_wav_task, WAV_EV_OPEN, eSetBits);
+            }
+            ESP_LOGI(TAG, "開始擷取%s", s_wav_active ? "（同時寫 WAV）" : "");
         }
         // 讀 20 ms（esp_codec_dev_read 會等到資料齊）
         if (esp_codec_dev_read(s_rec, raw, sizeof raw) != ESP_CODEC_DEV_OK) {
             s_overruns++;
             continue;
         }
-        if (!s_capturing) {
-            esp_codec_dev_close(s_rec);
-            ESP_LOGI(TAG, "停止擷取");
-            continue;
-        }
+        if (!s_capturing) continue;  // 停止後讀到的這 20 ms 不要；回到迴圈開頭收尾
         for (int i = 0; i < FRAME_SAMPLES; i++) mono[i] = raw[i * CAPTURE_CHANNELS];
+        if (s_wav_active) {
+            size_t put = xStreamBufferSend(s_wav_sb, mono, sizeof mono, 0);
+            if (put < sizeof mono) s_wav_dropped += sizeof mono - put;
+        }
         esp_audio_enc_in_frame_t in = {.buffer = (uint8_t *)mono, .len = sizeof mono};
         esp_audio_enc_out_frame_t o = {.buffer = out, .len = sizeof out};
         int64_t t0 = esp_timer_get_time();
@@ -229,6 +316,11 @@ bool audio_init(audio_frame_cb_t cb) {
     if (init_codec(&cfg) != 0 || !(s_rec = get_record_handle()) || !(s_play = get_playback_handle())) {
         ESP_LOGE(TAG, "ES8311 初始化失敗（PA_EN 有沒有先拉低？）");
         return false;
+    }
+    s_wav_sb = xStreamBufferCreateWithCaps(WAV_SB_BYTES, 1, MALLOC_CAP_SPIRAM);
+    if (!s_wav_sb || xTaskCreatePinnedToCore(wav_task, "wav", 4096, NULL, 4, &s_wav_task, 0) != pdPASS) {
+        ESP_LOGE(TAG, "WAV 寫檔 task 建立失敗（WAV 模式不可用）");
+        s_wav_sb = NULL;
     }
     // Opus 編碼需要較大的 stack；放在 core 1，BLE 在 core 0
     return xTaskCreatePinnedToCore(audio_task, "audio", 32 * 1024, NULL, 6, &s_task, 1) == pdPASS;

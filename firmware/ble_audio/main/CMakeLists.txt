@@ -3,10 +3,11 @@
 set(EPD_FONT_C "${CMAKE_CURRENT_BINARY_DIR}/epd_font.c")
 set(EPD_FONT_SCRIPT "${CMAKE_CURRENT_LIST_DIR}/../../../scripts/make-epd-font.swift")
 
-idf_component_register(SRCS "main.c" "ble.c" "audio.c" "board.c" "power.c" "display.c" "epd.c" "ui_draw.c" "${EPD_FONT_C}"
+idf_component_register(SRCS "main.c" "ble.c" "audio.c" "board.c" "power.c" "display.c" "epd.c" "ui_draw.c" "testcmd.c" "${EPD_FONT_C}"
                        INCLUDE_DIRS "."
                        REQUIRES bap_proto bap_device codec_board espressif__esp_codec_dev bt nvs_flash fatfs
-                                sdmmc esp_driver_gpio esp_driver_i2c esp_driver_sdmmc esp_driver_spi esp_timer esp_pm)
+                                sdmmc esp_driver_gpio esp_driver_i2c esp_driver_sdmmc esp_driver_spi esp_timer esp_pm
+                                esp_driver_usb_serial_jtag esp_adc)
 
 if(NOT CMAKE_BUILD_EARLY_EXPANSION)
     add_custom_command(OUTPUT "${EPD_FONT_C}"

@@ -19,6 +19,7 @@
 #define MAX_NOTIFY_CAP 512  // MTU 515 − 3
 #define PATH_CAP 256
 #define SLOT_SIZE (BAP_STREAM_HEADER_SIZE + 1 + 255)
+#define OFFSET_CHUNK (1u << BAP_OFFSET_CHUNK_SHIFT)
 
 typedef struct {
     uint32_t session, start_unix, frames, size, crc32;
@@ -30,8 +31,8 @@ typedef struct {
     uint32_t session, start_unix, frames, size, crc;
     FILE *fp;
     FILE *mrk;
-    uint32_t *offsets;  // offsets[seq] = frame 在檔案中的位置（補傳用）
-    uint32_t offsets_cap;
+    uint32_t **chunks;  // chunks[seq >> SHIFT][seq & (OFFSET_CHUNK-1)] = frame 在檔案中的位置（補傳用）
+    uint32_t nchunks, chunks_cap;
     uint32_t *markers;
     uint16_t nmarkers, markers_cap;
 } recording_t;
@@ -361,6 +362,7 @@ static bool remove_files(bap_device_t *d, uint32_t session);
 
 static void scan_storage(bap_device_t *d) {
     d->nstored = 0;
+    d->nkept = 0;
     DIR *dir = opendir(d->cfg.storage_dir);
     if (!dir) {
         logf_(d, "打不開 %s", d->cfg.storage_dir);
@@ -592,7 +594,8 @@ static void pump(bap_device_t *d) {
 static void close_recording_files(recording_t *r) {
     if (r->fp) fclose(r->fp);
     if (r->mrk) fclose(r->mrk);
-    free(r->offsets);
+    for (uint32_t i = 0; i < r->nchunks; i++) free(r->chunks[i]);
+    free(r->chunks);
     free(r->markers);
     memset(r, 0, sizeof *r);
 }
@@ -611,9 +614,7 @@ static bap_result_t start_recording(bap_device_t *d, bap_source_t src) {
     r->fp = fopen(p, "wb");  // 補傳另外開一個唯讀的 FILE（FATFS_FS_LOCK = 0 時允許同檔多開）
     path_for(d, session, "MRK", p, sizeof p);
     r->mrk = fopen(p, "wb");
-    r->offsets_cap = 3000;
-    r->offsets = malloc(r->offsets_cap * sizeof(uint32_t));
-    if (!r->fp || !r->mrk || !r->offsets) {
+    if (!r->fp || !r->mrk) {
         close_recording_files(r);
         return BAP_RES_STORAGE_ERROR;
     }
@@ -698,18 +699,27 @@ static void add_marker(bap_device_t *d, bap_source_t src) {
     render(d, false);
 }
 
+/// 索引滿了就多配一塊。指標陣列本身很小（每塊 4 bytes），用 realloc 加倍無妨。
+static bool add_offset_chunk(recording_t *r) {
+    if (r->nchunks == r->chunks_cap) {
+        uint32_t cap = r->chunks_cap ? r->chunks_cap * 2 : 8;
+        uint32_t **c = realloc(r->chunks, cap * sizeof *c);
+        if (!c) return false;
+        r->chunks = c;
+        r->chunks_cap = cap;
+    }
+    uint32_t *chunk = malloc(OFFSET_CHUNK * sizeof(uint32_t));
+    if (!chunk) return false;
+    r->chunks[r->nchunks++] = chunk;
+    return true;
+}
+
 void bap_device_push_frame(bap_device_t *d, const uint8_t *frame, size_t len) {
     recording_t *r = &d->rec;
     if (!r->active || len == 0 || len > 255) return;
-    if (r->frames == r->offsets_cap) {
-        uint32_t cap = r->offsets_cap * 2;
-        uint32_t *o = realloc(r->offsets, cap * sizeof(uint32_t));
-        if (!o) {
-            bap_device_auto_stop(d, BAP_STOP_ERROR);
-            return;
-        }
-        r->offsets = o;
-        r->offsets_cap = cap;
+    if (r->frames == r->nchunks * OFFSET_CHUNK && !add_offset_chunk(r)) {
+        bap_device_auto_stop(d, BAP_STOP_ERROR);
+        return;
     }
     uint8_t l = (uint8_t)len;
     if (fwrite(&l, 1, 1, r->fp) != 1 || fwrite(frame, 1, len, r->fp) != len) {
@@ -719,7 +729,7 @@ void bap_device_push_frame(bap_device_t *d, const uint8_t *frame, size_t len) {
         return;
     }
     uint32_t seq = r->frames;
-    r->offsets[seq] = r->size;
+    r->chunks[seq >> BAP_OFFSET_CHUNK_SHIFT][seq & (OFFSET_CHUNK - 1)] = r->size;
     r->crc = bap_crc32_update(r->crc, &l, 1);
     r->crc = bap_crc32_update(r->crc, frame, len);
     r->size += (uint32_t)len + 1;
@@ -862,9 +872,12 @@ static void handle_delete(bap_device_t *d, const bap_cmd_t *c) {
     render(d, false);
 }
 
-/// 找到 seq 在檔案中的位置：錄音中的段查 offsets；已結束的段從頭掃。
+/// 找到 seq 在檔案中的位置：錄音中的段查分塊索引；已結束的段從頭掃。
 static bool seek_frame(bap_device_t *d, FILE *f, uint32_t session, uint32_t seq) {
-    if (d->rec.active && d->rec.session == session) return fseek(f, (long)d->rec.offsets[seq], SEEK_SET) == 0;
+    if (d->rec.active && d->rec.session == session) {
+        uint32_t pos = d->rec.chunks[seq >> BAP_OFFSET_CHUNK_SHIFT][seq & (OFFSET_CHUNK - 1)];
+        return fseek(f, (long)pos, SEEK_SET) == 0;
+    }
     if (fseek(f, BAP_BAF_HEADER_SIZE, SEEK_SET) != 0) return false;
     for (uint32_t i = 0; i < seq; i++) {
         int len = fgetc(f);
@@ -1304,6 +1317,15 @@ void bap_device_touch_point(bap_device_t *d, int x, int y) {
         d->info_until_ms = now + d->cfg.info_page_ms;
         render(d, false);
     }
+}
+
+bool bap_device_rescan_storage(bap_device_t *d) {
+    if (d->rec.active || d->play.active || d->xfer.active || d->rs.active) return false;
+    scan_storage(d);
+    logf_(d, "重新掃描儲存空間：未同步 %d 段、保留 %d 段", d->nstored, d->nkept);
+    send_status(d);
+    render(d, false);
+    return true;
 }
 
 bool bap_device_recording(const bap_device_t *d) { return d->rec.active; }
