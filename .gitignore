@@ -33,3 +33,9 @@ firmware/e1_factory/
 
 # 板子原廠 Flash 備份（8MB），只留本機
 backups/
+
+# 外殼模型：Python 虛擬環境
+case/.venv/
+# 外殼模型產出（STL、預覽圖），用 case/*.py 重新產生
+case/out/
+__pycache__/
