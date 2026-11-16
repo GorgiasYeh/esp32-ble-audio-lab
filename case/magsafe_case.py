@@ -78,7 +78,16 @@ SD_C = bxy(0.0, 14.1)                      # SD 卡槽中心（在板子左緣�
 SD_OPEN = (13.0, 3.0)
 BTN_BOOT = bxy(0.0, 26.0)
 BTN_PWR = bxy(0.0, 36.5)
-BTN_OPEN = (4.0, 3.0)
+BTN_OVERHANG = 1.1     # 估：按鍵頭凸出板邊多少（照片）
+BTN_Z = BOARD_BACK_Z + 1.0   # 按鍵中心高度
+BOOT_HOLE_D = 2.0       # BOOT：圓形針孔（燒錄才用，用 SIM 卡針按，也避免口袋裡誤按）
+
+# PWR：側壁上的彈性舌片（U 字形縫，轉軸在螢幕那側，自由端在手機那側）
+PWR_TAB_W = 4.5         # 舌片寬（Y）
+PWR_TAB_Z = (2.0, 11.0)  # 舌片從轉軸到自由端（Z）；背蓋定位邊從 12.2 開始，不能超過
+PWR_SLOT = 0.5          # U 字形縫寬
+PWR_TAB_T = 1.0         # 舌片厚（側壁 1.5，外側挖淺 0.5，比較好彎、手指也摸得到位置）
+PWR_NUB = 0.0           # 舌片內側凸點高度。按了沒反應就加到 0.3、0.5；一直被按住就減少
 MIC = bxy(26.0, 44.3)
 BOARD_HOLES = [bxy(3.5, 1.8), bxy(31.1, 1.8), bxy(2.6, 45.3), bxy(31.1, 45.3)]
 
@@ -212,11 +221,30 @@ def front_shell():
     shell -= wall_hole("x", (SD_C[1], sd_z), SD_OPEN, -0.1, WALL + 0.5, r=1.0)
     # SD 卡指甲槽：側壁外面挖一個淺圓弧
     shell -= wall_hole("x", (SD_C[1], sd_z), (8.0, 6.0), -0.1, 0.6, r=3.0)
-    btn_z = BOARD_BACK_Z + 1.0
-    for b in (BTN_BOOT, BTN_PWR):
-        shell -= wall_hole("x", (b[1], btn_z), BTN_OPEN, -0.1, WALL + 0.5, r=0.8)
+    shell -= wall_hole("x", (BTN_BOOT[1], BTN_Z), (BOOT_HOLE_D, BOOT_HOLE_D),
+                       -0.1, WALL + 0.5, r=BOOT_HOLE_D / 2)
+    shell = pwr_tab(shell)
     # 麥克風：下側壁開小孔對著麥克風
     shell -= wall_hole("y", (MIC[0], BOARD_BACK_Z + 1.0), (1.6, 1.6), -0.1, WALL + 0.5, r=0.8)
+    return shell
+
+
+def pwr_tab(shell):
+    """在左側壁切出 PWR 彈性舌片：U 字形縫 + 外側淺挖 + 內側凸點。"""
+    yc = BTN_PWR[1]
+    y0, y1 = yc - PWR_TAB_W / 2, yc + PWR_TAB_W / 2
+    z0, z1 = PWR_TAB_Z
+    s = PWR_SLOT
+    zc = (z0 + z1 + s) / 2
+    cut = lambda y_c, z_c, w, h: wall_hole("x", (y_c, z_c), (w, h), -0.1, WALL + 0.1, r=0.2)
+    shell -= cut(y0 - s / 2, zc, s, z1 + s - z0)          # 左邊的縫
+    shell -= cut(y1 + s / 2, zc, s, z1 + s - z0)          # 右邊的縫
+    shell -= cut(yc, z1 + s / 2, PWR_TAB_W + 2 * s, s)    # 自由端的縫
+    # 外側淺挖，讓舌片變薄（含轉軸那段）
+    shell -= wall_hole("x", ((y0 + y1) / 2, (z0 + z1) / 2), (PWR_TAB_W, z1 - z0),
+                       -0.1, WALL - PWR_TAB_T, r=0.5)
+    if PWR_NUB > 0:
+        shell += wall_hole("x", (yc, BTN_Z), (2.5, 2.5), WALL - 0.01, WALL + PWR_NUB, r=1.2)
     return shell
 
 
@@ -284,6 +312,11 @@ def keepouts():
                             FRONT_T + PLUG_TOP_FROM_SCREEN),
         "USB-C 座": cbox(USB_C[0], USB_C[1] + 3.6, BOARD_BACK_Z + 1.6, 9.0, 7.2, 3.2),
         "喇叭": cbox(SPK_C[0], SPK_C[1], FRONT_T + SPK_T / 2 + 0.05, SPK_W, SPK_H, SPK_T),
+        # 按鍵頭（凸出板邊的部分）。PWR_NUB 太大時這裡會報干涉＝舌片一直壓著按鍵
+        "BOOT 按鍵": box(BOARD_X0 - BTN_OVERHANG, BTN_BOOT[1] - 1.5, BTN_Z - 1.0,
+                       BOARD_X0, BTN_BOOT[1] + 1.5, BTN_Z + 1.0),
+        "PWR 按鍵": box(BOARD_X0 - BTN_OVERHANG, BTN_PWR[1] - 1.5, BTN_Z - 1.0,
+                      BOARD_X0, BTN_PWR[1] + 1.5, BTN_Z + 1.0),
     }
 
 
