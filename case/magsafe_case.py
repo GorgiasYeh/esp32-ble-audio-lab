@@ -191,9 +191,10 @@ def front_shell():
     for i in range(-2, 3):
         for j in range(-3, 4):
             shell -= cyl(cx + i * 1.8, cy + j * 1.8, -0.1, FRONT_T + 0.1, 1.0)
-    # 喇叭定位框（高 3，壁 0.8，留 0.2 間隙）
+    # 喇叭定位框（高 3，壁 1.0＝兩條線多一點，留 0.2 間隙）
+    fw = 1.0
     fx0, fy0 = cx - SPK_W / 2 - 0.2, cy - SPK_H / 2 - 0.2
-    frame = box(fx0 - 0.8, fy0 - 0.8, FRONT_T, fx0 + SPK_W + 1.2, fy0 + SPK_H + 1.2, FRONT_T + 3.0)
+    frame = box(fx0 - fw, fy0 - fw, FRONT_T, fx0 + SPK_W + 0.4 + fw, fy0 + SPK_H + 0.4 + fw, FRONT_T + 3.0)
     frame -= box(fx0, fy0, FRONT_T - 0.1, fx0 + SPK_W + 0.4, fy0 + SPK_H + 0.4, FRONT_T + 3.1)
     frame -= box(fx0 - 1, cy - 2.5, FRONT_T + 1.0, fx0 + 0.1, cy + 2.5, FRONT_T + 3.1)  # 走線缺口
     shell += frame
@@ -202,7 +203,8 @@ def front_shell():
     top = BOARD_Y0 + BOARD_H
     z0, z1 = FRONT_T, BOARD_BACK_Z
     ribs = [
-        box(BOARD_X0 + 0.0, top + 0.3, z0, BOARD_X0 + 5.0, top + 1.3, z1),
+        # 左上這根延伸到側壁，跟螺柱連成一塊（原本肋和螺柱之間有 0.4 mm 的楔形窄縫）
+        box(BOARD_X0 + 0.0, top + 0.3, z0, BOARD_X0 + 5.0, OUT_H - WALL + 0.01, z1),
         box(BOARD_X0 + 29.0, top + 0.3, z0, BOARD_X0 + 34.0, top + 1.3, z1),
         box(BOARD_X0 + BOARD_W + 0.3, bxy(0, 31.5)[1], z0,
             BOARD_X0 + BOARD_W + 1.3, bxy(0, 16.0)[1], z1),
@@ -229,7 +231,7 @@ def front_shell():
     sd_z = BOARD_BACK_Z + 1.5
     shell -= wall_hole("x", (SD_C[1], sd_z), SD_OPEN, -0.1, WALL + 0.5, r=1.0)
     # SD 卡指甲槽：側壁外面挖一個淺圓弧
-    shell -= wall_hole("x", (SD_C[1], sd_z), (8.0, 6.0), -0.1, 0.6, r=3.0)
+    shell -= wall_hole("x", (SD_C[1], sd_z), (8.0, 6.0), -0.1, 0.5, r=3.0)   # 深 0.5，側壁留 1.0
     shell -= wall_hole("x", (BTN_BOOT[1], BTN_Z), (BOOT_HOLE_D, BOOT_HOLE_D),
                        -0.1, WALL + 0.5, r=BOOT_HOLE_D / 2)
     shell = pwr_tab(shell)
@@ -250,8 +252,10 @@ def pwr_tab(shell):
     shell -= cut(ym, z0 - sb / 2, y1 - y0 + s, sb)        # 下面的縫
     shell -= cut(ym, z1 + st / 2, y1 - y0 + s, st)        # 上面的縫
     shell -= cut(y0 - s / 2, (z0 - sb + z1 + st) / 2, s, PWR_TAB_H + sb + st)  # 自由端的縫
-    # 外側淺挖，讓舌片變薄（延伸過轉軸 0.5 mm，讓轉軸那段也是薄的）
-    shell -= wall_hole("x", ((y0 + y1 + 0.5) / 2, BTN_Z), (y1 + 0.5 - y0, PWR_TAB_H),
+    # 外側淺挖，讓舌片變薄（延伸過轉軸 0.5 mm，讓轉軸那段也是薄的；
+    # 另一端延伸進自由端的縫，不然圓角會在縫邊留下印不出來的細片）
+    ya = y0 - s
+    shell -= wall_hole("x", ((ya + y1 + 0.5) / 2, BTN_Z), (y1 + 0.5 - ya, PWR_TAB_H),
                        -0.1, WALL - PWR_TAB_T, r=0.5)
     if PWR_NUB > 0:
         shell += wall_hole("x", (BTN_PWR[1], BTN_Z), (2.5, 2.5), WALL - 0.01, WALL + PWR_NUB, r=1.2)
@@ -286,6 +290,9 @@ def back_cover():
     # 壓板子的柱子（落在板子四個鎖孔的銅墊上）
     for (x, y) in BOARD_HOLES:
         plate += cyl(x, y, BOARD_BACK_Z + 0.2, z0 + 0.01, 3.6)
+        # 下面兩根離定位邊很近（留下 0.4 mm 楔形窄縫），在定位邊高度內直接連起來
+        if y < CENTER[1]:
+            plate += box(x - 1.8, WALL + FIT + 0.5, z0 - RIM_H, x + 1.8, y, z0 + 0.01)
 
     # 插頭凹槽（磁吸環內圈裡面，不會切到磁鐵）
     for (px0, py0), (px1, py1) in PLUG_POCKETS:
