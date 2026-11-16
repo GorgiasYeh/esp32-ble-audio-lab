@@ -82,11 +82,15 @@ BTN_OVERHANG = 1.1     # 估：按鍵頭凸出板邊多少（照片）
 BTN_Z = BOARD_BACK_Z + 1.0   # 按鍵中心高度
 BOOT_HOLE_D = 2.0       # BOOT：圓形針孔（燒錄才用，用 SIM 卡針按，也避免口袋裡誤按）
 
-# PWR：側壁上的彈性舌片（U 字形縫，轉軸在螢幕那側，自由端在手機那側）
-PWR_TAB_W = 4.5         # 舌片寬（Y）
-PWR_TAB_Z = (2.0, 11.0)  # 舌片從轉軸到自由端（Z）；背蓋定位邊從 12.2 開始，不能超過
+# PWR：側壁上的彈性舌片（橫向懸臂）
+# 舌片沿 Y 方向延伸：轉軸在上方（BOOT 孔下面），自由端在 PWR 按鍵上。
+# 這樣彎的時候是順著側壁外牆的線彎，不是拉層與層之間的黏合（FDM 最弱的方向）。
+# 估算（E≈3 GPa、按鍵處要動 0.35 mm）：根部應力約 18 MPa、按壓力約 2.6 N。
+PWR_TAB_FREE = 1.75     # 自由端超出按鍵中心多少（Y，往下）
+PWR_TAB_LEN = 10.25     # 舌片長（自由端 → 轉軸，Y）；轉軸約在 Y 21.5，離 BOOT 孔還有 1 mm
+PWR_TAB_H = 5.0         # 舌片高（Z），以按鍵高度為中心
 PWR_SLOT = 0.5          # U 字形縫寬
-PWR_TAB_T = 1.0         # 舌片厚（側壁 1.5，外側挖淺 0.5，比較好彎、手指也摸得到位置）
+PWR_TAB_T = 0.8         # 舌片厚＝兩圈 0.4 外牆；側壁 1.5，外側挖淺 0.7（也防口袋裡誤按）
 PWR_NUB = 0.0           # 舌片內側凸點高度。按了沒反應就加到 0.3、0.5；一直被按住就減少
 MIC = bxy(26.0, 44.3)
 BOARD_HOLES = [bxy(3.5, 1.8), bxy(31.1, 1.8), bxy(2.6, 45.3), bxy(31.1, 45.3)]
@@ -231,20 +235,20 @@ def front_shell():
 
 def pwr_tab(shell):
     """在左側壁切出 PWR 彈性舌片：U 字形縫 + 外側淺挖 + 內側凸點。"""
-    yc = BTN_PWR[1]
-    y0, y1 = yc - PWR_TAB_W / 2, yc + PWR_TAB_W / 2
-    z0, z1 = PWR_TAB_Z
+    y0 = BTN_PWR[1] - PWR_TAB_FREE          # 自由端
+    y1 = y0 + PWR_TAB_LEN                    # 轉軸
+    z0, z1 = BTN_Z - PWR_TAB_H / 2, BTN_Z + PWR_TAB_H / 2
     s = PWR_SLOT
-    zc = (z0 + z1 + s) / 2
+    ym = (y0 - s + y1) / 2
     cut = lambda y_c, z_c, w, h: wall_hole("x", (y_c, z_c), (w, h), -0.1, WALL + 0.1, r=0.2)
-    shell -= cut(y0 - s / 2, zc, s, z1 + s - z0)          # 左邊的縫
-    shell -= cut(y1 + s / 2, zc, s, z1 + s - z0)          # 右邊的縫
-    shell -= cut(yc, z1 + s / 2, PWR_TAB_W + 2 * s, s)    # 自由端的縫
-    # 外側淺挖，讓舌片變薄（含轉軸那段）
-    shell -= wall_hole("x", ((y0 + y1) / 2, (z0 + z1) / 2), (PWR_TAB_W, z1 - z0),
+    shell -= cut(ym, z0 - s / 2, y1 - y0 + s, s)          # 下面的縫
+    shell -= cut(ym, z1 + s / 2, y1 - y0 + s, s)          # 上面的縫
+    shell -= cut(y0 - s / 2, BTN_Z, s, PWR_TAB_H + 2 * s)  # 自由端的縫
+    # 外側淺挖，讓舌片變薄（延伸過轉軸 0.5 mm，讓轉軸那段也是薄的）
+    shell -= wall_hole("x", ((y0 + y1 + 0.5) / 2, BTN_Z), (y1 + 0.5 - y0, PWR_TAB_H),
                        -0.1, WALL - PWR_TAB_T, r=0.5)
     if PWR_NUB > 0:
-        shell += wall_hole("x", (yc, BTN_Z), (2.5, 2.5), WALL - 0.01, WALL + PWR_NUB, r=1.2)
+        shell += wall_hole("x", (BTN_PWR[1], BTN_Z), (2.5, 2.5), WALL - 0.01, WALL + PWR_NUB, r=1.2)
     return shell
 
 
