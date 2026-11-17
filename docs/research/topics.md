@@ -38,4 +38,10 @@
 ## 語音辨識服務比較（通用研究）
 | 服務 | 中文 / 台語混用 | 串流 | 講者分離 | 價格 | 資料是否用於訓練 |
 |---|---|---|---|---|---|
-| | | | | | |
+| Apple `SpeechTranscriber`（iOS/macOS 26） | 有中文；zh-TW 待確認；台語未測 | 有 | 無 | 免費（裝置上） | 不離開裝置 |
+| OpenAI `gpt-transcribe` | 未測 | 無 | 無 | US$0.0045/分 | API 預設不用（待確認條款） |
+| OpenAI `gpt-4o-transcribe-diarize` | 未測 | 無 | 有 | US$0.006/分 | 同上 |
+| OpenAI `gpt-live-transcribe` | 未測 | 有 | 無 | US$0.017/分 | 同上 |
+| Claude API | 不支援音訊，只能做摘要 | — | — | — | — |
+
+- 結論（2026-11-17）：先用 Apple 辨識 + Claude 摘要；詳見 `stt-summary-apis.md`。
