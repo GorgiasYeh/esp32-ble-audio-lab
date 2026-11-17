@@ -332,9 +332,19 @@ P2 前的待決事項已全部定案。
 - 另外發現：`firmware/host_sim/build/bap_devsim` 是 11/13 編的舊版，`swift test` 跑 C 版測試會失敗 32 項；重新 `cmake --build` 後 91 項全過。改了韌體後要先跑 `firmware/host_sim/run-tests.sh`。
 
 ### P2 摘要（先 Mac）
-- [ ] `Summarizer`：URLSession 打 Claude Messages API（`claude-sonnet-5-5`、structured outputs、`fallbacks: "default"`）
-- [ ] `tools/notes-cli summarize <逐字稿.json>`，金鑰讀環境變數
-- [ ] `swift test`：送出的 request 內容（假的 URLProtocol，不花錢）、回應解析、`stop_reason` 是 refusal / max_tokens 時的錯誤
+- [x] `Summarizer`：URLSession 打 Claude Messages API（`claude-sonnet-5-5`、structured outputs、`fallbacks: "default"`）
+- [x] `tools/notes-cli summarize <逐字稿.json>`，金鑰讀環境變數
+- [x] `swift test`：送出的 request 內容（假的 URLProtocol，不花錢）、回應解析、`stop_reason` 是 refusal / max_tokens 時的錯誤（`SummarizerTests` 8 項）
+
+**P2 結果**（2026-11-17，Mac）：
+- S37 的 Apple 逐字稿（3 分鐘、1139 字），標記放在 frame 4500（01:30）：`claude-sonnet-5-5`，effort medium，8.2 秒，輸入 2264 / 輸出 636 tokens，約 US$0.011。
+- 品質：
+  - 依標記分成兩段（「酒款介紹」、「標記 1：洽談過程與結果」），標題與總結正確。
+  - 同音錯字有修正：白馬寶 → 白馬堡、梅落 → 梅洛、Cavinetfrank → 卡本內弗朗、歐頌寶 → 歐頌堡。
+  - 抽查 2016、厚皮葡萄、1998、奶香等細節都在逐字稿裡，沒有編造；辨識爛掉的酒名（Centleveson、Oneoontachin）直接略過，沒有亂猜（照提示詞）。
+  - 這段是 Podcast 閒聊，decisions、todos 都是空陣列，符合「沒有就空陣列」。
+- 金鑰：存在 macOS 鑰匙圈（`security add-generic-password -s anthropic-api-key`），`~/.zshrc` 匯出成 `ANTHROPIC_API_KEY`。Claude Code 的指令不會讀 `~/.zshrc`，所以跑 notes-cli 時在指令裡直接從鑰匙圈讀。
+  - 第一次貼上的金鑰少一個字元（107 字，正常是 108），API 回 401 `authentication_error: invalid x-api-key`；錯誤訊息直接指出是金鑰問題。
 
 ### P3 App
 - [ ] 最低版本 iOS 18 → 26
