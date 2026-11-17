@@ -53,12 +53,13 @@ BACK_COVER_Z = BOARD_BACK_Z + 2.0 + 0.3 + BATTERY_T + 0.5   # 前殼／背蓋分
 BACK_T = TOTAL_T - BACK_COVER_Z                             # 背蓋厚
 
 FIT = 0.25              # 前殼與背蓋的配合間隙（印表機精度不確定，先放寬）
-RIM_T, RIM_H = 1.0, 1.5  # 背蓋插入前殼的定位邊（厚、高）
+RIM_T, RIM_H = 1.2, 1.5  # 背蓋插入前殼的定位邊（厚、高）。0.6 噴嘴兩條線至少 1.02，取 1.2
 
 # MagSafe 磁吸環（現成貼片）：Apple 規格外徑 54.1、內徑 46.0。
 RING_OD, RING_ID = 54.1, 46.0
 RING_T = 0.8            # 貼片厚度，買到後量了再改
 RING_FIT = 0.2
+RING_GROOVE = True      # 背面挖磁吸環凹槽（貼片貼進去齊平）。False = 平背面，貼片凸出 RING_T。
 
 # 螢幕窗（估：由原廠外殼圖推算，見 docs/hardware/board.md）
 WINDOW = 28.0           # 原廠窗 27.8；實測可視區 27.5
@@ -74,35 +75,43 @@ def bxy(bx, by_down):
 SCREEN_C = bxy(17.0, 19.6)                 # 估：螢幕中心
 HEADER = (bxy(26.2, 31.5), bxy(32.7, 14.1))   # 排母（左下、右上）
 USB_C = bxy(16.85, BOARD_H)                # USB-C 中心（在板子下緣）
-USB_OPEN = (13.0, 7.5)                     # USB-C 開口（寬、高），夠插線頭
+USB_Z = BOARD_BACK_Z + 0.75               # USB-C 中心高度（試印照片量：比舊值 +1.6 低約 0.9）
+USB_OPEN = (13.0, 8.0)                     # USB-C 開口（寬、高）：插頭外殼要整個伸進側壁（插座面在外表面內約 1.8）
 SD_C = bxy(0.0, 14.1)                      # SD 卡槽中心（在板子左緣）
 SD_OPEN = (13.0, 3.0)
 BTN_BOOT = bxy(0.0, 26.0)
 BTN_PWR = bxy(0.0, 36.5)
 BTN_OVERHANG = 1.1     # 估：按鍵頭凸出板邊多少（照片）
-BTN_Z = BOARD_BACK_Z + 1.0   # 按鍵中心高度
-BOOT_HOLE_D = 2.0       # BOOT：圓形針孔（燒錄才用，用 SIM 卡針按，也避免口袋裡誤按）
+BTN_Z = BOARD_BACK_Z + 2.5   # 按鍵中心高度（試印照片量：按鍵頭比舊值 +1.0 高約 1.5–1.8）
 
-# PWR：側壁上的彈性舌片（橫向懸臂）
-# 舌片沿 Y 方向延伸：轉軸在上方（BOOT 孔下面），自由端在 PWR 按鍵上。
-# 這樣彎的時候是順著側壁外牆的線彎，不是拉層與層之間的黏合（FDM 最弱的方向）。
-# 估算（E≈3 GPa、按鍵處要動 0.35 mm）：根部應力約 18 MPa、按壓力約 2.6 N。
-PWR_TAB_FREE = 1.75     # 自由端超出按鍵中心多少（Y，往下）
-PWR_TAB_LEN = 10.25     # 舌片長（自由端 → 轉軸，Y）；轉軸約在 Y 21.5，離 BOOT 孔還有 1 mm
-PWR_TAB_H = 5.0         # 舌片高（Z），以按鍵高度為中心
-PWR_SLOT = 0.6          # 自由端的縫寬（0.5 剛好卡在會被擠出料黏起來的邊緣）
-# 上下兩條橫縫是懸空印的（列印時舌片底面只有轉軸那端有支撐，約 10 mm 懸臂；上縫頂是 10 mm 橋接），
-# PETG 會往下垂一點，縫太窄會黏住，所以放寬。
-PWR_SLOT_TOP = 0.8      # 上縫
-PWR_SLOT_BOTTOM = 1.0   # 下縫（舌片底面懸空，垂最多）
-PWR_TAB_T = 0.8         # 舌片厚＝兩圈 0.4 外牆；側壁 1.5，外側挖淺 0.7（也防口袋裡誤按）
-PWR_NUB = 0.0           # 舌片內側凸點高度。按了沒反應就加到 0.3、0.5；一直被按住就減少
+# 按鍵：浮動按鍵帽（PWR、BOOT 都用）。另外印的小零件，裝板子前從殼內側放進側壁的圓孔，
+# 內側的凸緣比孔大、卡在側壁內面的沉孔裡，掉不出去；板子上的按鍵頭擋在後面，掉不進來。
+# 按下去整顆滑動去壓按鍵，放開靠按鍵自己的彈簧推回來，沒有會彎、會疲勞的地方。
+# （之前試過：PWR 彈性舌片 → 不採用；PWR 大洞 → 按鍵頭太深、不好按。）
+BTN_CAPS = {            # 名稱: (中心 Y, 桿徑, 凸出外表面多少)
+    "PWR": (BTN_PWR[1], 4.0, 1.0),
+    "BOOT": (BTN_BOOT[1], 2.5, 0.6),   # 燒錄才用：桿細、凸出少，口袋裡比較不會誤按
+}
+CAP_HOLE_CLEAR = 0.6    # 孔徑 = 桿徑 + 0.6（0.6 噴嘴印的孔會偏小，太緊會卡住）
+CAP_FLANGE_LIP = 1.0    # 凸緣比桿每邊大 1.0（比孔每邊大 0.7）
+CAP_FLANGE_T = 0.4      # 凸緣厚（兩層，列印時是貼平台那面）
+CAP_CB_D = 0.45         # 側壁內面的沉孔深（放凸緣）；側壁剩 1.05（≥ 兩條線 1.02）
+CAP_CB_CLEAR = 0.6      # 沉孔徑 = 凸緣徑 + 0.6
+CAP_CHAMFER = 0.4       # 按鍵帽頂端倒角
+# 凸緣內面在 x = WALL − CAP_CB_D + CAP_FLANGE_T = 1.45；按鍵頭估在 x ≈ 1.6 → 間隙約 0.15。
+# 按鍵頭若比估的深，按鍵帽凸出 0.6–1.0，手指還按得到；若比估的淺，按鍵帽會被頂出去一點，不會一直壓著。
+
+
 MIC = bxy(26.0, 44.3)
 BOARD_HOLES = [bxy(3.5, 1.8), bxy(31.1, 1.8), bxy(2.6, 45.3), bxy(31.1, 45.3)]
 
 # 喇叭（量：15 × 10.5 × 4.6）平放在板子右邊，長方形振膜朝正面
 SPK_W, SPK_H, SPK_T = 10.5, 15.0, 4.6
 SPK_C = (46.25, 28.5)
+SPK_SLOTS = 4            # 出音槽數
+SPK_SLOT_W = 1.6         # 槽寬（0.6 噴嘴：≥ 1.5 才不會被填死）
+SPK_SLOT_PITCH = 2.8     # 槽間距：肋 1.2（兩條線）；4 條總寬 10.0，在喇叭 10.5 寬之內
+SPK_SLOT_L = 11.0        # 槽長（喇叭長 15，兩端各留 2）
 
 # 白色 MX1.25 插座（BAT、SPK）是上插：插頭從背面插入，電線往手機方向出來再彎。
 # 插座本體頂端 = 螢幕正面起 10（量）；插頭＋彎線最高點（估，待量）。
@@ -141,6 +150,13 @@ def cbox(cx, cy, cz, sx, sy, sz):
     return box(cx - sx / 2, cy - sy / 2, cz - sz / 2, cx + sx / 2, cy + sy / 2, cz + sz / 2)
 
 
+def slot_y(cx, cy, w, l, z0, z1):
+    """沿 Y 的長條槽（兩端半圓），寬 w、總長 l。"""
+    r = w / 2
+    return (box(cx - r, cy - l / 2 + r, z0, cx + r, cy + l / 2 - r, z1)
+            + cyl(cx, cy - l / 2 + r, z0, z1, w) + cyl(cx, cy + l / 2 - r, z0, z1, w))
+
+
 def cyl(cx, cy, z0, z1, d, d_top=None):
     r_top = -1.0 if d_top is None else d_top / 2
     return Manifold.cylinder(z1 - z0, d / 2, r_top).translate((cx, cy, z0))
@@ -157,6 +173,46 @@ def _slot_generic(cs, axis, c, a0, a1):
         # (u,v,w) → (X=u+c0, Y=w+a0, Z=v+c1)
         mat = [[1, 0, 0, c[0]], [0, 0, 1, a0], [0, 1, 0, c[1]]]
     return m.transform(np.array(mat, dtype=np.float32))
+
+
+def xcyl(cy, cz, x0, x1, d, d_end=None):
+    """沿 X 的圓柱（x0 → x1）；d_end 是 x1 那端的直徑（做倒角用）。"""
+    r1 = -1.0 if d_end is None else d_end / 2
+    return Manifold.cylinder(x1 - x0, d / 2, r1, 64).rotate((0, 90, 0)).translate((x0, cy, cz))
+
+
+def cap_dims(name):
+    """按鍵帽尺寸：(中心 Y, 桿徑, 孔徑, 沉孔徑)。"""
+    y, stem_d, _ = BTN_CAPS[name]
+    flange_d = stem_d + 2 * CAP_FLANGE_LIP
+    return y, stem_d, stem_d + CAP_HOLE_CLEAR, flange_d + CAP_CB_CLEAR
+
+
+def button_cap(name):
+    """組裝位置的按鍵帽（凸緣在側壁沉孔裡，靠在沉孔底）。"""
+    y, stem_d, _, _ = cap_dims(name)
+    out = BTN_CAPS[name][2]
+    xf = WALL - CAP_CB_D                      # 沉孔底 = 凸緣外面
+    flange = xcyl(y, BTN_Z, xf, xf + CAP_FLANGE_T, stem_d + 2 * CAP_FLANGE_LIP)
+    stem = xcyl(y, BTN_Z, -out + CAP_CHAMFER, xf + 0.01, stem_d)
+    tip = Manifold.cylinder(CAP_CHAMFER, stem_d / 2 - CAP_CHAMFER, stem_d / 2, 64) \
+        .rotate((0, 90, 0)).translate((-out, y, BTN_Z))
+    return flange + stem + tip
+
+
+def caps_print():
+    """列印方向：凸緣貼平台（Z=0），桿朝上；排在前殼上方（y > OUT_H，平台座標不能是負的）。"""
+    parts = None
+    x = 5.0
+    for name in BTN_CAPS:
+        y, stem_d, _, _ = cap_dims(name)
+        m = button_cap(name).translate((-(WALL - CAP_CB_D + CAP_FLANGE_T), -y, -BTN_Z))  # 凸緣內面移到 x=0
+        m = m.rotate((0, 90, 0))   # x → -z：凸緣在 z 0–0.4，桿朝上
+        bb = m.bounding_box()
+        m = m.translate((x - bb[0], OUT_H + 5.0 - bb[1], -bb[2]))
+        x += (bb[3] - bb[0]) + 4.0
+        parts = m if parts is None else parts + m
+    return parts
 
 
 def wall_hole(axis, c, size, a0, a1, r=1.0):
@@ -186,17 +242,22 @@ def front_shell():
     ).translate((sx, sy, -0.001))
     shell = shell - win - cham
 
-    # 喇叭出音孔：振膜朝正面，前壁開格柵（1.0 mm 孔，間距 1.8）
+    # 喇叭出音孔：振膜朝正面，前壁開長條槽（沿喇叭長邊 Y）。
+    # 第一版是 Ø1.0 圓孔、間距 1.8：0.6 噴嘴（線寬 0.65）加上第一層壓扁，孔整個被填死。
+    # 槽寬 ≥ 2.5 倍噴嘴才確定會開；槽之間的肋 ≥ 兩條線（1.02）。
     cx, cy = SPK_C
-    for i in range(-2, 3):
-        for j in range(-3, 4):
-            shell -= cyl(cx + i * 1.8, cy + j * 1.8, -0.1, FRONT_T + 0.1, 1.0)
+    n = SPK_SLOTS
+    for i in range(n):
+        x = cx + (i - (n - 1) / 2) * SPK_SLOT_PITCH
+        shell -= slot_y(x, cy, SPK_SLOT_W, SPK_SLOT_L, -0.1, FRONT_T + 0.1)
     # 喇叭定位框（高 3，壁 1.0＝兩條線多一點，留 0.2 間隙）
-    fw = 1.0
+    fw = 1.2   # 0.6 噴嘴：兩條線至少 1.02
     fx0, fy0 = cx - SPK_W / 2 - 0.2, cy - SPK_H / 2 - 0.2
     frame = box(fx0 - fw, fy0 - fw, FRONT_T, fx0 + SPK_W + 0.4 + fw, fy0 + SPK_H + 0.4 + fw, FRONT_T + 3.0)
     frame -= box(fx0, fy0, FRONT_T - 0.1, fx0 + SPK_W + 0.4, fy0 + SPK_H + 0.4, FRONT_T + 3.1)
-    frame -= box(fx0 - 1, cy - 2.5, FRONT_T + 1.0, fx0 + 0.1, cy + 2.5, FRONT_T + 3.1)  # 走線缺口
+    # 走線缺口：喇叭線從靠螢幕那側、離 USB-C 遠的那一端出來 → 左壁（朝螢幕）上半段整段拿掉，
+    # 只留靠 USB-C 的下半段（試印後改；原本是左壁中間 5 mm 的缺口，線要繞）。
+    frame -= box(fx0 - fw - 0.1, cy - 2.5, FRONT_T - 0.01, fx0 + 0.1, fy0 + SPK_H + 0.4 + fw + 0.1, FRONT_T + 3.1)
     shell += frame
 
     # 板子定位肋：上側（避開螢幕排線缺口）、右側（避開插座）、左側（避開 SD 與按鍵）
@@ -205,10 +266,12 @@ def front_shell():
     ribs = [
         # 左上這根延伸到側壁，跟螺柱連成一塊（原本肋和螺柱之間有 0.4 mm 的楔形窄縫）
         box(BOARD_X0 + 0.0, top + 0.3, z0, BOARD_X0 + 5.0, OUT_H - WALL + 0.01, z1),
-        box(BOARD_X0 + 29.0, top + 0.3, z0, BOARD_X0 + 34.0, top + 1.3, z1),
+        box(BOARD_X0 + 29.0, top + 0.3, z0, BOARD_X0 + 34.0, top + 1.5, z1),   # 厚 1.2
         box(BOARD_X0 + BOARD_W + 0.3, bxy(0, 31.5)[1], z0,
-            BOARD_X0 + BOARD_W + 1.3, bxy(0, 16.0)[1], z1),
-        box(WALL - 0.01, BOARD_Y0 + 1.0, z0, BOARD_X0 - 0.3, BOARD_Y0 + 8.0, z1),
+            BOARD_X0 + BOARD_W + 1.5, bxy(0, 16.0)[1], z1),   # 厚 1.2
+        # 左下：停在 PWR 大洞前 0.5（不然肋的尾巴會懸在洞口）
+        box(WALL - 0.01, BOARD_Y0 + 1.0, z0, BOARD_X0 - 0.3,
+            min(BOARD_Y0 + 8.0, BTN_PWR[1] - cap_dims("PWR")[3] / 2 - 0.5), z1),
         box(WALL - 0.01, bxy(0, 6.0)[1] , z0, BOARD_X0 - 0.3, top - 0.5, z1),
     ]
     for r in ribs:
@@ -222,43 +285,32 @@ def front_shell():
     # 背蓋螺柱
     for (x, y) in SCREWS:
         shell += cyl(x, y, FRONT_T - 0.01, h, BOSS_D)
+        # 螺柱跟兩面側壁之間原本只有 0.5 mm 的縫（太窄、印出來半黏半不黏）：
+        # 從螺柱到轉角整塊填實，螺柱也比較不會被螺絲撐裂。
+        # 背蓋定位邊在這裡已經整塊切掉（寬 BOSS_D + 2·FIT + 0.4），不會撞到。
+        r = BOSS_D / 2
+        xa, xb = (x, OUT_W - 0.01) if x > CENTER[0] else (0.01, x)
+        ya, yb = (y, OUT_H - 0.01) if y > CENTER[1] else (0.01, y)
+        fill = (box(xa, y - r, FRONT_T - 0.01, xb, y + r, h)
+                + box(x - r, ya, FRONT_T - 0.01, x + r, yb, h)
+                + box(xa, ya, FRONT_T - 0.01, xb, yb, h))
+        shell += fill ^ outer   # 不超出外殼圓角
         shell -= cyl(x, y, FRONT_T + 1.0, h + 0.1, SCREW_PILOT)
 
     # 側壁開孔
     ux, _ = USB_C
-    usb_z = BOARD_BACK_Z + 1.6
-    shell -= wall_hole("y", (ux, usb_z), USB_OPEN, -0.1, WALL + 0.5, r=2.5)
+    shell -= wall_hole("y", (ux, USB_Z), USB_OPEN, -0.1, WALL + 0.5, r=2.5)
     sd_z = BOARD_BACK_Z + 1.5
     shell -= wall_hole("x", (SD_C[1], sd_z), SD_OPEN, -0.1, WALL + 0.5, r=1.0)
     # SD 卡指甲槽：側壁外面挖一個淺圓弧
-    shell -= wall_hole("x", (SD_C[1], sd_z), (8.0, 6.0), -0.1, 0.5, r=3.0)   # 深 0.5，側壁留 1.0
-    shell -= wall_hole("x", (BTN_BOOT[1], BTN_Z), (BOOT_HOLE_D, BOOT_HOLE_D),
-                       -0.1, WALL + 0.5, r=BOOT_HOLE_D / 2)
-    shell = pwr_tab(shell)
+    shell -= wall_hole("x", (SD_C[1], sd_z), (8.0, 6.0), -0.1, 0.4, r=3.0)   # 深 0.4，側壁留 1.1
+    # 按鍵帽：穿透圓孔 ＋ 側壁內面的沉孔（放凸緣）
+    for name in BTN_CAPS:
+        y, _, hole_d, cb_d = cap_dims(name)
+        shell -= xcyl(y, BTN_Z, -0.1, WALL + 0.1, hole_d)
+        shell -= xcyl(y, BTN_Z, WALL - CAP_CB_D, WALL + 0.1, cb_d)
     # 麥克風：下側壁開小孔對著麥克風
     shell -= wall_hole("y", (MIC[0], BOARD_BACK_Z + 1.0), (1.6, 1.6), -0.1, WALL + 0.5, r=0.8)
-    return shell
-
-
-def pwr_tab(shell):
-    """在左側壁切出 PWR 彈性舌片：U 字形縫 + 外側淺挖 + 內側凸點。"""
-    y0 = BTN_PWR[1] - PWR_TAB_FREE          # 自由端
-    y1 = y0 + PWR_TAB_LEN                    # 轉軸
-    z0, z1 = BTN_Z - PWR_TAB_H / 2, BTN_Z + PWR_TAB_H / 2
-    s = PWR_SLOT
-    ym = (y0 - s + y1) / 2
-    cut = lambda y_c, z_c, w, h: wall_hole("x", (y_c, z_c), (w, h), -0.1, WALL + 0.1, r=0.2)
-    sb, st = PWR_SLOT_BOTTOM, PWR_SLOT_TOP
-    shell -= cut(ym, z0 - sb / 2, y1 - y0 + s, sb)        # 下面的縫
-    shell -= cut(ym, z1 + st / 2, y1 - y0 + s, st)        # 上面的縫
-    shell -= cut(y0 - s / 2, (z0 - sb + z1 + st) / 2, s, PWR_TAB_H + sb + st)  # 自由端的縫
-    # 外側淺挖，讓舌片變薄（延伸過轉軸 0.5 mm，讓轉軸那段也是薄的；
-    # 另一端延伸進自由端的縫，不然圓角會在縫邊留下印不出來的細片）
-    ya = y0 - s
-    shell -= wall_hole("x", ((ya + y1 + 0.5) / 2, BTN_Z), (y1 + 0.5 - ya, PWR_TAB_H),
-                       -0.1, WALL - PWR_TAB_T, r=0.5)
-    if PWR_NUB > 0:
-        shell += wall_hole("x", (BTN_PWR[1], BTN_Z), (2.5, 2.5), WALL - 0.01, WALL + PWR_NUB, r=1.2)
     return shell
 
 
@@ -293,26 +345,35 @@ def back_cover():
         # 下面兩根離定位邊很近（留下 0.4 mm 楔形窄縫），在定位邊高度內直接連起來
         if y < CENTER[1]:
             plate += box(x - 1.8, WALL + FIT + 0.5, z0 - RIM_H, x + 1.8, y, z0 + 0.01)
+        # 離左右定位邊不到 1 mm 的也橫向連起來（左下那根離左邊只有約 0.55 mm）
+        rim_in = WALL + FIT + RIM_T
+        if x - 1.8 - rim_in < 1.0:
+            plate += box(WALL + FIT + 0.5, y - 1.8, z0 - RIM_H, x, y + 1.8, z0 + 0.01)
+        if (OUT_W - rim_in) - (x + 1.8) < 1.0:
+            plate += box(x, y - 1.8, z0 - RIM_H, OUT_W - WALL - FIT - 0.5, y + 1.8, z0 + 0.01)
 
-    # 插頭凹槽（磁吸環內圈裡面，不會切到磁鐵）
+    # 插頭凹槽（底部留 POCKET_SKIN）
     for (px0, py0), (px1, py1) in PLUG_POCKETS:
         pocket = box(px0, py0, z0 - RIM_H - 1, px1, py1, TOTAL_T - POCKET_SKIN)
-        # 凹槽底（離背面 0.6）比磁吸環凹槽（深 0.8）淺：超出環內圈的部分會打穿。
-        # 環內圈再往內 0.5 以外的部分，凹槽改淺，底部留在環凹槽上方 POCKET_SKIN。
-        # （隔牆只有 0.5、一層高；再加寬就會撞到 BAT 插頭，插頭角落剛好在環內圈邊上）
-        inner = cyl(*CENTER, z0 - RIM_H - 2, TOTAL_T + 1, RING_ID - RING_FIT - 1.0)
-        shallow = box(px0, py0, z0 - RIM_H - 1, px1, py1, TOTAL_T - RING_T - POCKET_SKIN)
-        plate -= (pocket ^ inner) + (shallow - inner)
+        if RING_GROOVE:
+            # 凹槽底（離背面 0.6）比磁吸環凹槽（深 RING_T）淺：超出環內圈的部分會打穿。
+            # 環內圈再往內 0.5 以外的部分，插頭凹槽改淺，底部留在環凹槽上方 POCKET_SKIN。
+            inner = cyl(*CENTER, z0 - RIM_H - 2, TOTAL_T + 1, RING_ID - RING_FIT - 1.0)
+            shallow = box(px0, py0, z0 - RIM_H - 1, px1, py1, TOTAL_T - RING_T - POCKET_SKIN)
+            pocket = (pocket ^ inner) + (shallow - inner)
+        plate -= pocket
 
     # 排母開孔
     (hx0, hy0), (hx1, hy1) = HEADER
     plate -= box(hx0 - 0.4, hy0 - 0.4, z0 - RIM_H - 1, hx1 + 0.4, hy1 + 0.4, TOTAL_T + 1)
 
-    # 磁吸環凹槽（貼手機那面），環貼進去後與背面齊平
-    cx, cy = CENTER
-    ring = cyl(cx, cy, TOTAL_T - RING_T, TOTAL_T + 0.1, RING_OD + RING_FIT)
-    ring -= cyl(cx, cy, TOTAL_T - RING_T - 0.1, TOTAL_T + 0.2, RING_ID - RING_FIT)
-    plate -= ring
+    # 磁吸環凹槽（貼手機那面），環貼進去後與背面齊平。
+    # 列印時這面朝下：凹槽頂是一圈 4 mm 寬的橋接（PETG 15 mm 以內的橋接一般不太垂）。
+    if RING_GROOVE:
+        cx, cy = CENTER
+        ring = cyl(cx, cy, TOTAL_T - RING_T, TOTAL_T + 0.1, RING_OD + RING_FIT)
+        ring -= cyl(cx, cy, TOTAL_T - RING_T - 0.1, TOTAL_T + 0.2, RING_ID - RING_FIT)
+        plate -= ring
 
     # 螺絲孔＋沉頭（沉頭在貼手機那面，鎖完不凸出）
     for (x, y) in SCREWS:
@@ -339,9 +400,9 @@ def keepouts():
                             FRONT_T + PLUG_TOP_FROM_SCREEN),
         "BAT 插座＋插頭": box(*CONN_BAT[0], BOARD_BACK_Z, *CONN_BAT[1],
                             FRONT_T + PLUG_TOP_FROM_SCREEN),
-        "USB-C 座": cbox(USB_C[0], USB_C[1] + 3.6, BOARD_BACK_Z + 1.6, 9.0, 7.2, 3.2),
+        "USB-C 座": cbox(USB_C[0], USB_C[1] + 3.6, USB_Z, 9.0, 7.2, 3.2),
         "喇叭": cbox(SPK_C[0], SPK_C[1], FRONT_T + SPK_T / 2 + 0.05, SPK_W, SPK_H, SPK_T),
-        # 按鍵頭（凸出板邊的部分）。PWR_NUB 太大時這裡會報干涉＝舌片一直壓著按鍵
+        # 按鍵頭（凸出板邊的部分）
         "BOOT 按鍵": box(BOARD_X0 - BTN_OVERHANG, BTN_BOOT[1] - 1.5, BTN_Z - 1.0,
                        BOARD_X0, BTN_BOOT[1] + 1.5, BTN_Z + 1.0),
         "PWR 按鍵": box(BOARD_X0 - BTN_OVERHANG, BTN_PWR[1] - 1.5, BTN_Z - 1.0,
@@ -380,6 +441,24 @@ def main():
             if v > 0.01:
                 ok = False
                 print(f"  干涉：{part_name} 撞到 {name}（{v:.2f} mm³）")
+    caps = None
+    for name in BTN_CAPS:
+        cap = button_cap(name)
+        caps = cap if caps is None else caps + cap
+        for part_name, part in (("前殼", front), ("背蓋", back)):
+            v = (part ^ cap).volume()
+            if v > 0.01:
+                ok = False
+                print(f"  干涉：{name} 按鍵帽撞到{part_name}（{v:.2f} mm³）")
+        for kname, k in keepouts().items():
+            v = (cap ^ k).volume()
+            if v > 0.01:
+                ok = False
+                print(f"  干涉：{name} 按鍵帽撞到 {kname}（{v:.2f} mm³）")
+        # 掉不出去：凸緣往外推 0.3 一定會撞到側壁
+        if (front ^ cap.translate((-0.3, 0, 0))).volume() < 0.5:
+            ok = False
+            print(f"  {name} 按鍵帽的凸緣卡不住，會掉出去")
     overlap = (front ^ back).volume()
     if overlap > 0.01:
         ok = False
@@ -388,10 +467,12 @@ def main():
 
     # 列印方向：前殼正面朝下（原本就是 Z=0）；背蓋翻面讓貼手機那面朝下。
     write_stl(front, out / "front_shell.stl")
-    back_print = back.mirror((0, 0, 1)).translate((0, 0, TOTAL_T))
+    # 一定要用「旋轉」翻面，不能用 mirror：鏡像會讓印出來的背蓋左右顛倒（第一次試印就是這樣，排母孔、柱子都錯位）。
+    back_print = back.rotate((180, 0, 0)).translate((0, OUT_H, TOTAL_T))
     write_stl(back_print, out / "back_cover.stl")
+    write_stl(caps_print(), out / "button_caps.stl")
     # 組裝狀態（預覽用）
-    write_stl(front + back, out / "assembly.stl")
+    write_stl(front + back + caps, out / "assembly.stl")
     for f in sorted(out.glob("*.stl")):
         print(f"  {f.relative_to(Path(__file__).parent)}  {f.stat().st_size // 1024} KB")
 

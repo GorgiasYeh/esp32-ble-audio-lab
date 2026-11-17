@@ -19,15 +19,17 @@ WHITE, GREY = (0.93, 0.93, 0.93), (0.78, 0.83, 0.9)
 COL = {
     "ring": (0.25, 0.45, 0.85), "speaker": (0.7, 0.7, 0.75), "screen": (0.3, 0.3, 0.32),
     "board": (0.15, 0.35, 0.75), "header": (0.1, 0.1, 0.1), "sheet": (0.15, 0.45, 0.35),
-    "battery": (0.9, 0.75, 0.25), "plug": (1.0, 1.0, 1.0), "screw": (0.55, 0.55, 0.55),
+    "battery": (0.9, 0.75, 0.25), "plug": (1.0, 1.0, 1.0), "screw": (0.55, 0.55, 0.55), "caps": (0.95, 0.5, 0.1),
 }
 
 
 def parts():
     ko = c.keepouts()
     cx, cy = c.CENTER
-    ring = cyl(cx, cy, c.TOTAL_T - c.RING_T, c.TOTAL_T, c.RING_OD) - \
-        cyl(cx, cy, c.TOTAL_T - c.RING_T - 0.1, c.TOTAL_T + 0.1, c.RING_ID)
+    # 磁吸環貼片：有凹槽就貼進凹槽（齊平），平背面就貼在上面（凸出 RING_T）
+    rz = c.TOTAL_T - c.RING_T if c.RING_GROOVE else c.TOTAL_T
+    ring = cyl(cx, cy, rz, rz + c.RING_T, c.RING_OD) - \
+        cyl(cx, cy, rz - 0.1, rz + c.RING_T + 0.1, c.RING_ID)
     z_sheet = c.BOARD_BACK_Z + 2.0
     sheet = box(*bxy(0.5, 43.0), z_sheet, *bxy(25.5, 5.0), z_sheet + 0.3)
     plugs = box(*bxy(29.0, 41.9), c.BOARD_BACK_Z, *bxy(c.BOARD_W, 34.4), c.FRONT_T + 9.5) + \
@@ -44,6 +46,7 @@ def parts():
         "header": (ko["排母"], COL["header"]), "sheet": (sheet, COL["sheet"]),
         "battery": (ko["電池"], COL["battery"]), "plugs": (plugs, COL["plug"]),
         "screws": (screws, COL["screw"]),
+        "caps": (c.button_cap("PWR") + c.button_cap("BOOT"), COL["caps"]),
     }
 
 
@@ -76,9 +79,9 @@ def steps(p):
     return [
         ([(p["back"][0], GREY, 1.0), (p["ring"][0].translate((0, 0, 0.05)), COL["ring"], 1.0)], 55, -60,
          "1. Stick the MagSafe ring into the groove\n   磁吸環貼進背蓋外側的凹槽"),
-        (it("front", "speaker", new=("speaker",)), 55, -60,
-         "2. Speaker into its frame, diaphragm down\n   喇叭放進框，振膜（長方形面）朝下"),
-        (it("front", "speaker", "screen", "board", "header", new=("screen", "board", "header")),
+        (it("front", "speaker", "caps", new=("speaker", "caps")), 55, -60,
+         "2. Button caps into the side holes, speaker into its frame\n   按鍵帽從內側塞進側壁孔；喇叭放進框，振膜朝下"),
+        (it("front", "speaker", "caps", "screen", "board", "header", new=("screen", "board", "header")),
          55, -60,
          "3. Board in, screen face down, USB-C to the bottom hole\n   板子放入，螢幕朝下，USB-C 對下側開孔"),
         (it("front", "speaker", "board", "header", "sheet", "battery", "plugs",
@@ -92,7 +95,7 @@ def steps(p):
 
 
 def exploded(p):
-    order = [("front", 0), ("speaker", 14), ("screen", 18), ("board", 24), ("header", 24),
+    order = [("front", 0), ("caps", 0), ("speaker", 14), ("screen", 18), ("board", 24), ("header", 24),
              ("plugs", 24), ("sheet", 30), ("battery", 34), ("back", 46), ("ring", 54),
              ("screws", 60)]
     return [(p[n][0].translate((0, 0, dz)), p[n][1], 1.0) for n, dz in order]
@@ -114,7 +117,7 @@ def main():
               ("Battery 電池", COL["battery"]), ("Green sheet 墊片", COL["sheet"]),
               ("Header 排母", COL["header"]), ("Board 板子", COL["board"]),
               ("Screen 螢幕", COL["screen"]), ("Speaker 喇叭", COL["speaker"]),
-              ("Front shell 前殼", WHITE)]
+              ("Button caps 按鍵帽", COL["caps"]), ("Front shell 前殼", WHITE)]
     ax.legend(handles=[Patch(facecolor=c_, edgecolor="0.5", label=t) for t, c_ in legend],
               loc="lower left", fontsize=10, frameon=False)
     fig.tight_layout(); fig.savefig(OUT / "exploded.png")

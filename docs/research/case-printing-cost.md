@@ -42,7 +42,7 @@
 3. 尺寸確定後，再找代印做「正式版」：日常使用建議 MJF 尼龍（耐用、耐熱、可鎖螺絲）；要外觀細緻可選樹脂（但要改螺絲固定方式）。
 
 ## 另外要買的
-- MagSafe 磁吸環貼片（給手機殼用的那種，外徑約 54 mm）：約 NT$50–150。買到後量厚度，改 `RING_T`。
+- MagSafe 磁吸環貼片（給手機殼用的那種，外徑約 54 mm）：約 NT$50–150。貼進背蓋外側的凹槽（齊平）；買到後量厚度，改 `RING_T`（凹槽深度跟著變）。
 
 ## 參考
 - JLC3DP 價格調整公告：https://jlc3dp.com/news/drastic-material-price-cuts-and-adjusted-post-processing-service-fees
