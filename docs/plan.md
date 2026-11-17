@@ -306,3 +306,43 @@ P2 前的待決事項已全部定案。
 
 **驗收**：記錄實測數字。
 **結果**：
+
+## E7 App：轉文字與摘要（ADR 0016）
+### P1 轉文字（先 Mac）
+- [x] `NotesKit` target（iOS 26 / macOS 26）：`Transcript` 格式、`.baf` → PCM → `SpeechTranscriber`
+- [ ] 確認 zh-TW 在 `supportedLocales`、模型下載成功（Mac 與 iPhone 各一次）— Mac 已確認（2026-11-17），iPhone 待 P3
+- [x] `tools/notes-cli transcribe <檔案.baf>` 輸出逐字稿；跟 E2 的本機 whisper 用 `tools/asr-cer.py` 比字錯率
+- [x] `swift test`：逐字稿 JSON 讀寫、標記換算時間（`NotesKitTests` 6 項）
+
+**P1 結果**（2026-11-17，Mac，macOS 27.2）：
+- `SpeechTranscriber` 支援 zh-TW、zh-CN、zh-HK、yue-CN、en-US 等；zh-TW 模型已安裝，不用另外下載。
+- 速度：3 分鐘錄音約 2.4 秒轉完（約 75 倍速）。
+- 字錯率（E2 的 Podcast 素材；參考答案 = whisper 辨識原始音檔，所以 Apple 辨識原始音檔也有 14.7%，這是兩個辨識器本身的差異，不全是錯）：
+
+  | 錄音 | Apple（無前處理） | whisper（dynaudnorm） |
+  |---|---|---|
+  | 原始音檔 | 14.7% | （參考答案） |
+  | Opus 16 kbps（S33） | 29.4% | 37.7% |
+  | Opus 24 kbps（S38） | 26.4% | 54.9% |
+  | Opus 32 kbps（S37） | 18.3% | 31.7% |
+
+  - Apple 主要是**替換**（同音字、外文酒名），幾乎不會整段跳過；whisper 的錯誤大多是**刪除**（小聲段落跳過）。Apple 不需要先拉音量。
+  - 句子之間沒有逗號句號（只有少數），摘要前不影響；App 顯示時可能要再斷句。
+- `tools/asr-cer.py` 加了 `.txt` 模式：傳辨識結果文字檔就只算 CER，不跑 whisper。
+- 另外發現：`firmware/host_sim/build/bap_devsim` 是 11/13 編的舊版，`swift test` 跑 C 版測試會失敗 32 項；重新 `cmake --build` 後 91 項全過。改了韌體後要先跑 `firmware/host_sim/run-tests.sh`。
+
+### P2 摘要（先 Mac）
+- [ ] `Summarizer`：URLSession 打 Claude Messages API（`claude-sonnet-5-5`、structured outputs、`fallbacks: "default"`）
+- [ ] `tools/notes-cli summarize <逐字稿.json>`，金鑰讀環境變數
+- [ ] `swift test`：送出的 request 內容（假的 URLProtocol，不花錢）、回應解析、`stop_reason` 是 refusal / max_tokens 時的錯誤
+
+### P3 App
+- [ ] 最低版本 iOS 18 → 26
+- [ ] `RecordingStore`：只讀錄音中繼資料、刪除 / 合併時一起刪逐字稿與摘要
+- [ ] 錄音詳細頁：播放、標記、逐字稿（點一句跳到那裡播放）、摘要
+- [ ] 錄完自動轉文字；「產生摘要」按鈕
+- [ ] 設定頁：API key（Keychain）、測試連線
+- [ ] 模擬器跑一次（虛擬裝置錄音 → 轉文字 → 摘要），再上 iPhone
+
+**驗收**：用自己的聲音錄 5 分鐘（含 2 個標記），iPhone 上 1 分鐘內出逐字稿，摘要依標記分段、內容正確。
+**結果**：

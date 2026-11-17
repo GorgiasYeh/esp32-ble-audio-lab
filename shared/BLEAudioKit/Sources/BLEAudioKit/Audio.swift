@@ -63,7 +63,8 @@ public final class FileSource: AudioSource {
         return out
     }
 
-    static func load(_ url: URL) throws -> [Float] {
+    /// 讀任何 AVAudioFile 讀得到的音檔，轉成 16 kHz 單聲道 Float（notes-cli 也用）。
+    public static func load(_ url: URL) throws -> [Float] {
         let file = try AVAudioFile(forReading: url)
         guard let input = AVAudioPCMBuffer(pcmFormat: file.processingFormat,
                                            frameCapacity: AVAudioFrameCount(file.length)) else { return [] }

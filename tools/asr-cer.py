@@ -2,6 +2,7 @@
 """用本機 whisper.cpp 辨識，算字錯率（CER）。不呼叫任何雲端服務。
 
 用法：python3 -I tools/asr-cer.py 參考稿.txt 音檔1.wav [音檔2.wav ...]
+  第二個以後的參數是 .txt 時，當作別的辨識器已經產生的結果（例如 notes-cli 的 *.apple.txt），只算 CER、不跑 whisper。
   參考稿可以是 Markdown（只取「## 正文」以下），或一般文字檔（例如原始音檔的辨識結果）。
   每個音檔先用 ffmpeg 的 dynaudnorm 拉音量（板子錄音約 -43 dBFS，太小聲 whisper 會產生幻覺），
   不加 --prompt（實測加「繁體中文逐字稿」的 prompt 在音質差時反而整段幻覺）。
@@ -50,9 +51,12 @@ def transcribe(wav, tmp):
 ref = ref_text(sys.argv[1])
 with tempfile.TemporaryDirectory() as tmp:
     for wav in sys.argv[2:]:
-        hyp_raw = transcribe(wav, tmp)
-        out = os.path.splitext(wav)[0] + ".asr.txt"
-        open(out, "w", encoding="utf-8").write(hyp_raw)
+        if wav.endswith(".txt"):
+            hyp_raw, out = open(wav, encoding="utf-8").read(), wav
+        else:
+            hyp_raw = transcribe(wav, tmp)
+            out = os.path.splitext(wav)[0] + ".asr.txt"
+            open(out, "w", encoding="utf-8").write(hyp_raw)
         hyp = norm(hyp_raw)
         S, D, I = edit(ref, hyp)
         print(f"{os.path.basename(wav)}：CER {(S + D + I) / max(1, len(ref)) * 100:.1f}%"
