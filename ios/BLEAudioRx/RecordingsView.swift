@@ -1,9 +1,12 @@
 import BLEAudioKit
+import NotesKit
 import SwiftUI
 
 struct RecordingsView: View {
     @ObservedObject var store: RecordingStore
+    @ObservedObject var notes: NotesStore
     @State private var shareItem: ShareItem?
+    @State private var showSettings = false
 
     var body: some View {
         NavigationStack {
@@ -12,7 +15,8 @@ struct RecordingsView: View {
                     Text("還沒有錄音。到「裝置」分頁按 PWR 或「開始錄音」。").foregroundStyle(.secondary)
                 }
                 ForEach(store.items) { m in
-                    row(m)
+                    NavigationLink(value: m.id) { row(m) }
+                        .onAppear { notes.load(m) }
                         .swipeActions {
                             Button("刪除", role: .destructive) { store.delete(m) }
                         }
@@ -20,6 +24,14 @@ struct RecordingsView: View {
             }
             .monospacedDigit()
             .navigationTitle("錄音")
+            .navigationDestination(for: String.self) { RecordingDetailView(store: store, notes: notes, id: $0) }
+            .toolbar {
+                ToolbarItem(placement: .primaryAction) {
+                    Button { showSettings = true } label: { Image(systemName: "gearshape") }
+                        .accessibilityLabel("設定")
+                }
+            }
+            .sheet(isPresented: $showSettings) { SettingsView(notes: notes) }
             .refreshable { store.reload() }
             .onAppear { store.reload() }
             .sheet(item: $shareItem) { ActivityView(items: [$0.url]) }
@@ -41,7 +53,11 @@ struct RecordingsView: View {
             .disabled(store.busyID == m.id)
 
             VStack(alignment: .leading, spacing: 3) {
-                Text(m.startDate.formatted(date: .abbreviated, time: .shortened)).font(.headline)
+                Text(notes.summaries[m.id]?.content.title ?? m.startDate.formatted(date: .abbreviated, time: .shortened))
+                    .font(.headline).lineLimit(1)
+                if notes.summaries[m.id] != nil {
+                    Text(m.startDate.formatted(date: .abbreviated, time: .shortened)).font(.caption).foregroundStyle(.secondary)
+                }
                 Text("第 \(m.session) 段・\(duration(m.duration))・\(ByteCountFormatter.string(fromByteCount: Int64(m.size), countStyle: .file))")
                     .font(.subheadline).foregroundStyle(.secondary)
                 HStack(spacing: 8) {
@@ -49,6 +65,13 @@ struct RecordingsView: View {
                     if !m.markers.isEmpty { Label("\(m.markers.count)", systemImage: "flag.fill") }
                     if m.lostFrames > 0 { Label("缺 \(m.lostFrames) frame", systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
                     if !m.complete { Text("未完整").foregroundStyle(.orange) }
+                    if case .transcribing = notes.jobs[m.id] {
+                        Label("轉文字中", systemImage: "text.bubble").foregroundStyle(.secondary)
+                    } else if notes.summaries[m.id] != nil {
+                        Label("摘要", systemImage: "list.bullet.rectangle.fill").foregroundStyle(.blue)
+                    } else if notes.transcripts[m.id] != nil {
+                        Label("逐字稿", systemImage: "text.bubble.fill").foregroundStyle(.blue)
+                    }
                 }
                 .font(.caption)
                 if !m.markers.isEmpty {

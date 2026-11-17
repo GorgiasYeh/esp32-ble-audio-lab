@@ -32,6 +32,8 @@
 	<array>
 		<string>Bluetooth</string>
 	</array>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>在 iPhone 上把錄音轉成文字（不會上傳音訊）。</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

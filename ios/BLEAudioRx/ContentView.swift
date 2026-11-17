@@ -8,7 +8,7 @@ struct ContentView: View {
         TabView {
             DeviceTab(panel: rx.panel)
                 .tabItem { Label("裝置", systemImage: "dot.radiowaves.left.and.right") }
-            RecordingsView(store: rx.store)
+            RecordingsView(store: rx.store, notes: rx.notes)
                 .tabItem { Label("錄音", systemImage: "waveform") }
             DiagnosticsTab()
                 .tabItem { Label("診斷", systemImage: "chart.bar") }

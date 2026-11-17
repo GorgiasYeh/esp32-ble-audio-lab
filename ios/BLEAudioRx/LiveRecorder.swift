@@ -28,6 +28,12 @@ struct RecordingMeta: Codable, Identifiable, Equatable {
     var duration: TimeInterval { Double(frames) * Double(ProtocolV2.frameMs) / 1000 }
     var bafURL: URL { RecordingStore.directory.appendingPathComponent(fileName) }
     var metaURL: URL { bafURL.deletingPathExtension().appendingPathExtension("json") }
+
+    /// 錄音資料夾裡的 `.json` 只有這種是錄音中繼資料；`*.transcript.json`、`*.summary.json` 是逐字稿與摘要（ADR 0016）。
+    static func isMetaFile(_ url: URL) -> Bool {
+        let name = url.lastPathComponent
+        return url.pathExtension == "json" && !name.hasSuffix(".transcript.json") && !name.hasSuffix(".summary.json")
+    }
 }
 
 /// 把即時串流與補傳（F4）存成 `.baf`（ADR 0005：Opus 原始資料當正本）。
@@ -160,7 +166,7 @@ enum RecordingMerge {
         guard let file = BAF.decode(p.data) else { throw CocoaError(.fileReadCorruptFile) }
         let dir = RecordingStore.directory
         let metas = ((try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? [])
-            .filter { $0.pathExtension == "json" }
+            .filter(RecordingMeta.isMetaFile)
             .compactMap { try? JSONDecoder().decode(RecordingMeta.self, from: Data(contentsOf: $0)) }
         // 同裝置、同段號、開始時間相同（或即時串流沒拿到開始時間），且還沒被同步過的才算同一段。
         // 裝置名稱空白：舊版 App 的即時串流檔（名稱在連上前就取了），也算同一台。

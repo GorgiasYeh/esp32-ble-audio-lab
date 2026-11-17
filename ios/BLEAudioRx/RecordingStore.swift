@@ -1,6 +1,7 @@
 import AVFoundation
 import BLEAudioKit
 import Foundation
+import NotesKit
 
 /// App 內的錄音清單：`.baf` 正本 + `.json` 中繼資料；播放時解碼 Opus，分享時才轉 m4a（ADR 0005）。
 /// 不設定 AVAudioSession（沿用系統預設的 soloAmbient：靜音開關打開時不會出聲）。
@@ -26,28 +27,41 @@ final class RecordingStore: NSObject, ObservableObject, AVAudioPlayerDelegate {
 
     func reload() {
         let urls = (try? FileManager.default.contentsOfDirectory(at: Self.directory, includingPropertiesForKeys: nil)) ?? []
-        var metas = urls.filter { $0.pathExtension == "json" }
+        var metas = urls.filter(RecordingMeta.isMetaFile)
             .compactMap { try? JSONDecoder().decode(RecordingMeta.self, from: Data(contentsOf: $0)) }
         let dups = RecordingMerge.duplicates(in: metas)
-        for m in dups {
-            try? FileManager.default.removeItem(at: m.bafURL)
-            try? FileManager.default.removeItem(at: m.metaURL)
-        }
+        for m in dups { Self.removeFiles(of: m) }
         metas.removeAll { m in dups.contains { $0.id == m.id } }
         items = metas.sorted { $0.receivedAt > $1.receivedAt }
     }
 
     func delete(_ m: RecordingMeta) {
         if playingID == m.id { stop() }
-        try? FileManager.default.removeItem(at: m.bafURL)
-        try? FileManager.default.removeItem(at: m.metaURL)
+        Self.removeFiles(of: m)
         reload()
+    }
+
+    /// 錄音、中繼資料、逐字稿、摘要一起刪（ADR 0016）。
+    private static func removeFiles(of m: RecordingMeta) {
+        for url in [m.bafURL, m.metaURL, Transcript.url(forRecording: m.bafURL), Summary.url(forRecording: m.bafURL)] {
+            try? FileManager.default.removeItem(at: url)
+        }
     }
 
     // MARK: 播放
 
     func togglePlay(_ m: RecordingMeta) {
         if playingID == m.id { stop(); return }
+        play(m, from: 0)
+    }
+
+    /// 從第 `time` 秒開始播（逐字稿點一句）。同一段已解碼好的話直接跳過去，不重新解碼。
+    func play(_ m: RecordingMeta, from time: TimeInterval) {
+        if playingID == m.id, let player {
+            player.currentTime = time
+            if !player.isPlaying { player.play() }
+            return
+        }
         stop()
         busyID = m.id
         Task {
@@ -57,6 +71,7 @@ final class RecordingStore: NSObject, ObservableObject, AVAudioPlayerDelegate {
                 try await Self.decode(m, to: url, m4a: false)
                 let p = try AVAudioPlayer(contentsOf: url)
                 p.delegate = self
+                p.currentTime = time
                 p.play()
                 player = p
                 playingID = m.id

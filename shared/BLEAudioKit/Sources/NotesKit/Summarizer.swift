@@ -134,7 +134,27 @@ public struct Summarizer: Sendable {
         return try Self.parse(data: data, status: status, transcriptCreatedAt: transcript.createdAt)
     }
 
+    /// 確認金鑰可用（設定頁的「測試連線」）：GET /v1/models?limit=1，不產生內容、不花錢。
+    public func verifyKey() async throws {
+        guard !apiKey.isEmpty else { throw SummarizerError.missingAPIKey }
+        var url = endpoint.deletingLastPathComponent().appendingPathComponent("models")
+        url.append(queryItems: [URLQueryItem(name: "limit", value: "1")])
+        var r = URLRequest(url: url)
+        r.timeoutInterval = 30
+        r.setValue(apiKey, forHTTPHeaderField: "x-api-key")
+        r.setValue(Self.apiVersion, forHTTPHeaderField: "anthropic-version")
+        let (data, response) = try await session.data(for: r)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200 ..< 300).contains(status) else { throw Self.httpError(data: data, status: status) }
+    }
+
     // MARK: 回應
+
+    static func httpError(data: Data, status: Int) -> SummarizerError {
+        let msg = (try? JSONDecoder().decode(APIError.self, from: data)).map { "\($0.error.type): \($0.error.message)" }
+            ?? String(decoding: data.prefix(300), as: UTF8.self)
+        return .http(status: status, message: msg)
+    }
 
     private struct APIResponse: Decodable {
         struct Block: Decodable { let type: String; let text: String? }
@@ -153,11 +173,7 @@ public struct Summarizer: Sendable {
     }
 
     static func parse(data: Data, status: Int, transcriptCreatedAt: Date) throws -> Summary {
-        guard (200 ..< 300).contains(status) else {
-            let msg = (try? JSONDecoder().decode(APIError.self, from: data)).map { "\($0.error.type): \($0.error.message)" }
-                ?? String(decoding: data.prefix(300), as: UTF8.self)
-            throw SummarizerError.http(status: status, message: msg)
-        }
+        guard (200 ..< 300).contains(status) else { throw httpError(data: data, status: status) }
         let r: APIResponse
         do { r = try JSONDecoder().decode(APIResponse.self, from: data) } catch {
             throw SummarizerError.badResponse("無法解析回應：\(error)")

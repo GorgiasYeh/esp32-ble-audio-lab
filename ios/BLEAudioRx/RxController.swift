@@ -69,6 +69,8 @@ final class RxController: NSObject, ObservableObject, @unchecked Sendable {
     /// 虛擬裝置的電子紙 / LED / 按鍵（只有虛擬裝置時有內容）。
     let panel: VirtualPanelModel
     let store: RecordingStore
+    /// 逐字稿與摘要（ADR 0016）。
+    let notes: NotesStore
 
     private let queue = DispatchQueue(label: "ble-audio-rx.controller")
     private var link: DeviceLink!
@@ -136,13 +138,19 @@ final class RxController: NSObject, ObservableObject, @unchecked Sendable {
         let saved = UserDefaults.standard.string(forKey: Self.linkKindKey).flatMap(LinkKind.init(rawValue:))
         let kind = saved ?? Self.defaultLinkKind
         store = RecordingStore()
+        notes = NotesStore()
         panel = VirtualPanelModel()
         panel.sourceKind = VirtualSourceKind(rawValue: UserDefaults.standard.string(forKey: Self.sourceKey) ?? "") ?? .speech
         initialSource = panel.sourceKind
         super.init()
         recorder.onFinish = { [weak self] m in
             self?.logEvent("file_closed", detail: "\(m.fileName) frames=\(m.frames) lost=\(m.lostFrames) complete=\(m.complete)")
-            Task { @MainActor in self?.store.reload() }
+            // 錄完自動轉文字（裝置上、免費）；摘要要使用者按按鈕。
+            Task { @MainActor in
+                self?.store.reload()
+                guard m.frames > 0 else { return }
+                self?.notes.transcribe(m)
+            }
         }
         setUpSync()
         resend.send = { [weak self] cmd in self?.send(cmd) }
@@ -553,7 +561,11 @@ final class RxController: NSObject, ObservableObject, @unchecked Sendable {
             do {
                 let m = try RecordingMerge.save(pulled, deviceName: link.deviceName)
                 logEvent("sync_saved", detail: "\(m.fileName) frames=\(m.frames) markers=\(m.markers.count) crc=\(String(format: "%08X", m.crc32))")
-                Task { @MainActor in self.store.reload() }
+                // 同步回來的是完整檔（補了斷線缺口），逐字稿重轉。
+                Task { @MainActor in
+                    self.store.reload()
+                    self.notes.transcribe(m)
+                }
                 return true
             } catch {
                 logEvent("sync_save_failed", detail: "\(error)")

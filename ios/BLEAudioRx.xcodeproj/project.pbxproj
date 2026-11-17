@@ -18,6 +18,10 @@
 		A1000000000000000000000B /* RecordingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000000C /* RecordingsView.swift */; };
 		A1000000000000000000000D /* AccessorySetup.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000000E /* AccessorySetup.swift */; };
 		A1000000000000000000000C /* demo-zh.wav in Resources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000000D /* demo-zh.wav */; };
+		A1000000000000000000000F /* RecordingNotes.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000000F /* RecordingNotes.swift */; };
+		A10000000000000000000010 /* RecordingDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000010 /* RecordingDetailView.swift */; };
+		A10000000000000000000011 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000011 /* SettingsView.swift */; };
+		A10000000000000000000012 /* NotesKit in Frameworks */ = {isa = PBXBuildFile; productRef = AB0000000000000000000002 /* NotesKit */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -33,6 +37,9 @@
 		A2000000000000000000000B /* VirtualDevicePanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VirtualDevicePanel.swift; sourceTree = "<group>"; };
 		A2000000000000000000000C /* RecordingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecordingsView.swift; sourceTree = "<group>"; };
 		A2000000000000000000000D /* demo-zh.wav */ = {isa = PBXFileReference; lastKnownFileType = audio.wav; path = "demo-zh.wav"; sourceTree = "<group>"; };
+		A2000000000000000000000F /* RecordingNotes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecordingNotes.swift; sourceTree = "<group>"; };
+		A20000000000000000000010 /* RecordingDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecordingDetailView.swift; sourceTree = "<group>"; };
+		A20000000000000000000011 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -41,6 +48,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				A10000000000000000000007 /* BLEAudioKit in Frameworks */,
+				A10000000000000000000012 /* NotesKit in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -67,6 +75,9 @@
 				A2000000000000000000000A /* RecordingStore.swift */,
 				A2000000000000000000000B /* VirtualDevicePanel.swift */,
 				A2000000000000000000000C /* RecordingsView.swift */,
+				A2000000000000000000000F /* RecordingNotes.swift */,
+				A20000000000000000000010 /* RecordingDetailView.swift */,
+				A20000000000000000000011 /* SettingsView.swift */,
 				A40000000000000000000005 /* Resources */,
 				A20000000000000000000007 /* Info.plist */,
 			);
@@ -107,6 +118,7 @@
 			name = BLEAudioRx;
 			packageProductDependencies = (
 				AB0000000000000000000001 /* BLEAudioKit */,
+				AB0000000000000000000002 /* NotesKit */,
 			);
 			productName = BLEAudioRx;
 			productReference = A20000000000000000000008 /* BLEAudioRx.app */;
@@ -169,6 +181,9 @@
 				A10000000000000000000009 /* RecordingStore.swift in Sources */,
 				A1000000000000000000000A /* VirtualDevicePanel.swift in Sources */,
 				A1000000000000000000000B /* RecordingsView.swift in Sources */,
+				A1000000000000000000000F /* RecordingNotes.swift in Sources */,
+				A10000000000000000000010 /* RecordingDetailView.swift in Sources */,
+				A10000000000000000000011 /* SettingsView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -186,7 +201,7 @@
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
 				GCC_OPTIMIZATION_LEVEL = 0;
-				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
 				ONLY_ACTIVE_ARCH = YES;
 				SDKROOT = iphoneos;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
@@ -204,7 +219,7 @@
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
-				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
 				SDKROOT = iphoneos;
 				SWIFT_COMPILATION_MODE = wholemodule;
 				VALIDATE_PRODUCT = YES;
@@ -285,6 +300,10 @@
 		AB0000000000000000000001 /* BLEAudioKit */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = BLEAudioKit;
+		};
+		AB0000000000000000000002 /* NotesKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = NotesKit;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

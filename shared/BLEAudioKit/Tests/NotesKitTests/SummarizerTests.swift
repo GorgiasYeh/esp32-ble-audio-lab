@@ -144,6 +144,21 @@ final class SummarizerTests: XCTestCase {
         }
     }
 
+    func testVerifyKey() async throws {
+        StubProtocol.body = Data(#"{"data":[],"has_more":true}"#.utf8)
+        try await summarizer().verifyKey()
+        let r = try XCTUnwrap(StubProtocol.lastRequest)
+        XCTAssertEqual(r.url?.absoluteString, "https://api.anthropic.com/v1/models?limit=1")
+        XCTAssertEqual(r.httpMethod, "GET")
+        XCTAssertEqual(r.value(forHTTPHeaderField: "x-api-key"), "test-key")
+
+        StubProtocol.status = 401
+        StubProtocol.body = Data(#"{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}"#.utf8)
+        do { try await summarizer().verifyKey(); XCTFail() } catch {
+            XCTAssertEqual(error as? SummarizerError, .http(status: 401, message: "authentication_error: invalid x-api-key"))
+        }
+    }
+
     func testNoRequestWithoutKeyOrText() {
         XCTAssertThrowsError(try Summarizer(apiKey: "").makeRequest(transcript: transcript)) {
             XCTAssertEqual($0 as? SummarizerError, .missingAPIKey)

@@ -27,4 +27,4 @@
 - 錄音檔只放 `recordings/`，不進版控。
 
 ## 目前進度
-見 `docs/plan.md`。目前在：E2 收音、E3 Opus 已通過；E4 只剩通話測試（延後）。E1 剩 RTC 斷電保持、E1.6 剩電池驗證（都延後）。E1.7 配對與加密（ADR 0012）已完成，剩第二支手機、iOS 設定移除配件、加密下自我測試。E7 App 轉文字與摘要（ADR 0016）：P1 轉文字、P2 摘要已在 Mac 完成（`NotesKit`、`tools/notes-cli`），下一步 P3 App。E5 斷線補傳仍待做。
+見 `docs/plan.md`。目前在：E2 收音、E3 Opus 已通過；E4 只剩通話測試（延後）。E1 剩 RTC 斷電保持、E1.6 剩電池驗證（都延後）。E1.7 配對與加密（ADR 0012）已完成，剩第二支手機、iOS 設定移除配件、加密下自我測試。E7 App 轉文字與摘要（ADR 0016）：P1 轉文字、P2 摘要已在 Mac 完成（`NotesKit`、`tools/notes-cli`）；P3 App 程式完成、模擬器 UI 測過，剩 iPhone 實測（模擬器沒有 SpeechTranscriber）。E5 斷線補傳仍待做。
