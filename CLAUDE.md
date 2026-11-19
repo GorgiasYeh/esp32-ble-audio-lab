@@ -27,4 +27,4 @@
 - 錄音檔只放 `recordings/`，不進版控。
 
 ## 目前進度
-見 `docs/plan.md`。目前在：E2 收音、E3 Opus 已通過；E4 只剩通話測試（延後）。E1 剩 RTC 斷電保持、E1.6 剩電池驗證（都延後）。E1.7 配對與加密（ADR 0012）已完成，剩第二支手機、iOS 設定移除配件、加密下自我測試。E7 App 轉文字與摘要（ADR 0016）：P1 轉文字、P2 摘要已在 Mac 完成（`NotesKit`、`tools/notes-cli`）；P3 App 程式完成、模擬器 UI 測過，剩 iPhone 實測（模擬器沒有 SpeechTranscriber）。P4 研究（Apple 裝置上模型摘要、OpenAI 辨識）已做，結論是流程不變（ADR 0016 後續驗證）。P5 裝置上摘要草稿（ADR 0018）：App 程式完成、Duo 模擬器測過，剩 iPhone Duo 實機。E5 斷線補傳仍待做。
+見 `docs/plan.md`。目前在：E2 收音、E3 Opus 已通過；E4 只剩通話測試（延後）。E1 剩 RTC 斷電保持、E1.6 剩電池驗證（都延後）。E1.7 配對與加密（ADR 0012）已完成，剩第二支手機、iOS 設定移除配件、加密下自我測試。E7 App 轉文字與摘要（ADR 0016）：P1 轉文字、P2 摘要已在 Mac 完成（`NotesKit`、`tools/notes-cli`）；P3 App 程式完成、模擬器 UI 測過，剩 iPhone 實測（模擬器沒有 SpeechTranscriber）。P4 研究（Apple 裝置上模型摘要、OpenAI 辨識）已做，結論是流程不變（ADR 0016 後續驗證）。P5 裝置上摘要草稿（ADR 0018）：App 程式完成、Duo 模擬器測過、Duo 實機錄音與摘要正常，剩速度、發熱、背景。P6 裝置上翻譯（ADR 0019）：App 程式完成、Duo 模擬器測過畫面、Mac CLI 實測（51 分鐘 17.8 秒），剩 iPhone 實機。E5 斷線補傳仍待做。

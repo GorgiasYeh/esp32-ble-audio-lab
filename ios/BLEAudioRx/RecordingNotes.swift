@@ -1,6 +1,7 @@
 import Foundation
 import NotesKit
 import Security
+import Translation
 
 /// 每段錄音的逐字稿與摘要（ADR 0016）。檔案放在 `.baf` 旁邊：`<名稱>.transcript.json`、`<名稱>.summary.json`。
 /// - 轉文字：裝置上（SpeechTranscriber），錄音結束、從裝置同步回來時自動跑。
@@ -36,6 +37,18 @@ final class NotesStore: ObservableObject {
     /// 一次只跑一段錄音的草稿：新的排在前一個後面（避免同時佔用模型、手機發熱）。
     private var draftTail: Task<Void, Never>?
 
+    /// 翻譯（ADR 0019）：使用者按按鈕才翻；session 由詳細頁的 `.translationTask` 提供。
+    @Published private(set) var translations: [String: TranslatedNotes] = [:]
+    @Published private(set) var translating: [String: Double] = [:]
+    @Published private(set) var translationErrors: [String: String] = [:]
+    /// 目標語言；"auto" = 手機的語言（錄音已經是這個語言時改英文）。詳細頁選了語言就記住，下次預設用它。
+    @Published var translationTarget = UserDefaults.standard.string(forKey: NotesStore.translationTargetKey) ?? "auto" {
+        didSet { UserDefaults.standard.set(translationTarget, forKey: Self.translationTargetKey) }
+    }
+    private static let translationTargetKey = "translationTarget"
+    /// 每組「來源→目標」的語言模型狀態（key = "zh-TW>en"），選單上標 ✓已下載／↓需下載。
+    @Published private(set) var languageStatus: [String: NotesTranslator.Status] = [:]
+
     // MARK: 讀檔
 
     /// 進詳細頁、清單出現時讀一次（檔案小，直接讀）。
@@ -43,6 +56,7 @@ final class NotesStore: ObservableObject {
         transcripts[m.id] = try? Transcript.read(from: Transcript.url(forRecording: m.bafURL))
         summaries[m.id] = try? Summary.read(from: Summary.url(forRecording: m.bafURL))
         drafts[m.id] = try? Summary.read(from: Summary.draftURL(forRecording: m.bafURL))
+        translations[m.id] = try? TranslatedNotes.read(from: TranslatedNotes.url(forRecording: m.bafURL))
     }
 
     /// 逐字稿是不是對應目前的錄音檔（從裝置同步回來後檔案會變長，要重轉）。
@@ -139,6 +153,52 @@ final class NotesStore: ObservableObject {
             } catch {
                 draftErrors[m.id] = "草稿失敗：\(error.localizedDescription)"
             }
+        }
+    }
+
+    // MARK: 翻譯（Apple Translation，ADR 0019）
+
+    /// 這段逐字稿實際要翻成什麼：設定是自動、或跟來源同語言時用預設。
+    func translationTarget(for t: Transcript) -> String {
+        if translationTarget == "auto" || TranslatedNotes.sameLanguage(t.locale, translationTarget) {
+            return TranslatedNotes.defaultTarget(forSource: t.locale)
+        }
+        return translationTarget
+    }
+
+    /// 逐字稿、摘要、草稿改過（目標語言不同另外顯示，不算過期）。
+    func isTranslationStale(_ m: RecordingMeta) -> Bool {
+        guard let tr = translations[m.id], let t = transcripts[m.id] else { return false }
+        return tr.isStale(transcript: t, summary: summaries[m.id], draft: drafts[m.id])
+    }
+
+    /// 查這段錄音能翻成哪些語言、模型下載了沒（進詳細頁時查；使用者可能剛在系統設定下載或刪掉）。
+    func refreshLanguageStatus(source: String) async {
+        for target in TranslatedNotes.choices(source: source) {
+            languageStatus["\(source)>\(target)"] = await NotesTranslator.status(source: source, target: target)
+        }
+    }
+
+    func languageStatus(source: String, target: String) -> NotesTranslator.Status? {
+        languageStatus["\(source)>\(target)"]
+    }
+
+    /// 由詳細頁的 `.translationTask` 呼叫（系統會先處理語言模型下載）。
+    func translate(_ m: RecordingMeta, using session: TranslationSession) async {
+        guard translating[m.id] == nil, let t = transcripts[m.id] else { return }
+        let target = translationTarget(for: t)
+        translationErrors[m.id] = nil
+        translating[m.id] = 0
+        defer { translating[m.id] = nil }
+        do {
+            let n = try await NotesTranslator.translate(
+                transcript: t, summary: summaries[m.id], draft: drafts[m.id], target: target, using: session
+            ) { p in Task { @MainActor in if self.translating[m.id] != nil { self.translating[m.id] = p } } }
+            try n.write(to: TranslatedNotes.url(forRecording: m.bafURL))
+            translations[m.id] = n
+        } catch is CancellationError {
+        } catch {
+            translationErrors[m.id] = "翻譯失敗：\(error.localizedDescription)"
         }
     }
 

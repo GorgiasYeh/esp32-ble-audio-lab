@@ -18,8 +18,14 @@
 //       逐字稿太長時會分段整理再合併。輸出 <名稱>.apple-<預算>.summary.json。
 //   swift run -c release NotesCLI summarize 逐字稿.transcript.json --engine apple --draft
 //       跟 App 草稿同一組設定（ADR 0018：寬鬆、切 800、8 點、不產生決議／待辦）。輸出 <名稱>.summary-apple.json。
+//   swift run -c release NotesCLI translate 逐字稿.transcript.json [--to en] [--summary 摘要.json] [--draft 草稿.json]
+//       Apple Translation 在裝置上翻譯（ADR 0019）。預設目標：中文 → en、其他 → zh-Hant。語言模型要已下載。
+//       輸出 <名稱>.translation.json，並印出前幾句與摘要標題。
 import BLEAudioKit
 import Foundation
+#if canImport(Translation)
+import Translation
+#endif
 import NotesKit
 
 setvbuf(stdout, nil, _IOLBF, 0)
@@ -157,10 +163,52 @@ func summarize(_ argv: [String]) async {
 }
 
 let argv = Array(CommandLine.arguments.dropFirst())
+func translate(_ argv: [String]) async {
+    var args = argv
+    let summaryPath = option("--summary", in: &args)
+    let draftPath = option("--draft", in: &args)
+    let toOpt = option("--to", in: &args)
+    guard args.count == 1 else { fail("用法：NotesCLI translate 逐字稿.transcript.json [--to en] [--summary 摘要.json] [--draft 草稿.json]", code: 2) }
+    #if canImport(Translation)
+    guard #available(macOS 26, *) else { fail("翻譯需要 macOS 26 以上") }
+    let src = URL(fileURLWithPath: args[0])
+    do {
+        let t = try Transcript.read(from: src)
+        let summary = try summaryPath.map { try Summary.read(from: URL(fileURLWithPath: $0)) }
+        let draft = try draftPath.map { try Summary.read(from: URL(fileURLWithPath: $0)) }
+        let to = toOpt ?? TranslatedNotes.defaultTarget(forSource: t.locale)
+        if TranslatedNotes.sameLanguage(t.locale, to) { fail("來源 \(t.locale) 跟目標 \(to) 是同一種語言") }
+        switch await NotesTranslator.status(source: t.locale, target: to) {
+        case .installed: break
+        case .needsDownload: fail("\(t.locale) → \(to) 的語言模型還沒下載（系統設定 → 一般 → 語言與地區 → 翻譯語言）")
+        case .unsupported: fail("不支援 \(t.locale) → \(to)")
+        }
+        let items = TranslatedNotes.items(transcript: t, summary: summary, draft: draft)
+        print("翻譯 \(t.locale) → \(to)：\(items.count) 段文字（逐字稿 \(t.segments.count) 句）…")
+        let session = TranslationSession(installedSource: Locale.Language(identifier: t.locale),
+                                         target: Locale.Language(identifier: to))
+        let began = Date()
+        let n = try await NotesTranslator.translate(transcript: t, summary: summary, draft: draft, target: to, using: session) {
+            print(String(format: "  %.0f%%", $0 * 100))
+        }
+        let out = src.deletingPathExtension().deletingPathExtension().appendingPathExtension("translation.json")
+        try n.write(to: out)
+        print(String(format: "完成：%.1f 秒 → %@\n", Date().timeIntervalSince(began), out.path))
+        for (a, b) in zip(t.segments, n.segments).prefix(5) { print("原文：\(a.text)\n譯文：\(b)\n") }
+        for (name, c) in [("摘要", n.summary), ("草稿", n.draft)] { if let c { print("\(name)標題：\(c.title)\n\(c.overview)\n") } }
+    } catch {
+        fail("失敗：\(error.localizedDescription)")
+    }
+    #else
+    fail("這個平台沒有 Translation framework")
+    #endif
+}
+
 switch argv.first {
 case "locales": await locales()
 case "transcribe": await transcribe(Array(argv.dropFirst()))
 case "summarize": await summarize(Array(argv.dropFirst()))
+case "translate": await translate(Array(argv.dropFirst()))
 default:
-    fail("用法：NotesCLI locales | transcribe 檔案 [--locale zh-TW] [--out 輸出.json] | summarize 逐字稿.json [--markers …] [--dry-run]", code: 2)
+    fail("用法：NotesCLI locales | transcribe 檔案 [--locale zh-TW] [--out 輸出.json] | summarize 逐字稿.json [--markers …] [--dry-run] | translate 逐字稿.json [--to en]", code: 2)
 }

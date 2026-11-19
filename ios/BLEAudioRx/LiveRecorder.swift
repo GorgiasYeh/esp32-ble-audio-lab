@@ -31,9 +31,8 @@ struct RecordingMeta: Codable, Identifiable, Equatable {
 
     /// 錄音資料夾裡的 `.json` 只有這種是錄音中繼資料；`*.transcript.json`、`*.summary.json` 是逐字稿與摘要（ADR 0016）。
     static func isMetaFile(_ url: URL) -> Bool {
-        let name = url.lastPathComponent
-        return url.pathExtension == "json" && !name.hasSuffix(".transcript.json") && !name.hasSuffix(".summary.json")
-            && !name.hasSuffix(".summary-apple.json")
+        // meta 是 `S12-….json`；逐字稿、摘要、草稿、翻譯都是 `S12-….xxx.json`（兩個副檔名），不算（ADR 0019）。
+        return url.pathExtension == "json" && url.deletingPathExtension().pathExtension.isEmpty
     }
 }
 

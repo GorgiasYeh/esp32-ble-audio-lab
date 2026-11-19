@@ -126,6 +126,9 @@ struct RecordingsView: View {
                 } else if notes.transcripts[m.id] != nil {
                     Label("逐字稿", systemImage: "text.bubble.fill").foregroundStyle(.blue)
                 }
+                if notes.translations[m.id] != nil {
+                    Label("譯", systemImage: "character.bubble").foregroundStyle(.teal)
+                }
             }
             .font(.caption)
             .labelStyle(CompactLabelStyle())

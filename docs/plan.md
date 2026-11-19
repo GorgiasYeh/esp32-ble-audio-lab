@@ -383,4 +383,28 @@ Apple 裝置上模型產生免費、離線的草稿，跟 Claude 摘要分開存
 - [x] App：轉完文字自動產生草稿（一次一段、排隊）；詳細頁「摘要（Claude）」＋「草稿（手機上・免費）」兩區，草稿顯示第幾步；清單標題沒有 Claude 摘要時用草稿標題、紫色「草稿」標籤；設定頁開關＋不能用的原因；分享選單加草稿 Markdown。
 - [x] 修正：`RecordingMeta.isMetaFile` 排除 `.summary-apple.json`（不然會被當成錄音的 meta 讀）。
 - [x] 模擬器 iPhone Duo（iOS 27）：**模擬器可以跑 Foundation Models**（用 Mac 的 Apple Intelligence）。3 分鐘錄音按「產生草稿」→ 3 步完成、清單與標題更新；設定頁、展開分欄正常。外文酒名照抄辨識錯字（Centlevon、Cavinetfrank），跟研究結果一致。
+- [x] iPhone Duo 實機安裝（2026-11-19，免費帳號、要在「VPN 與裝置管理」信任開發者）：使用者實測錄音、摘要功能都正常
 - [ ] iPhone Duo 實機：自動草稿（轉完文字後）、51 分鐘 podcast 要多久、會不會發燙、進背景會不會中斷；TED 片段照 `rubric.md` 重新評分
+
+### P6 App 裝置上翻譯（2026-11-19，ADR 0019）
+Apple Translation framework 在手機上翻逐字稿、Claude 摘要、草稿：免費、離線、不需要 Apple Intelligence。使用者按按鈕才翻，一次一種目標語言，存 `<名稱>.translation.json`。
+- [x] NotesKit：`TranslatedNotes`（攤平要翻的文字 `items`、組回去 `assemble`、過期判斷、檔案），純 Foundation，單元測試 5 個；`NotesTranslator`（每批 20 句、回報進度）
+- [x] CLI `notes-cli translate 逐字稿.json [--to en] [--summary …] [--draft …]`
+- [x] App：詳細頁「翻譯（手機上・免費）」區塊（按鈕、進度、錯誤、過期提示）；翻好後上方「原文／譯文」切換，標題、摘要、草稿、逐字稿一起換；清單「譯」標籤；設定頁目標語言（自動＝中文→英文、其他→繁中）；分享譯文 Markdown
+- [x] `RecordingMeta.isMetaFile` 改成「只有一個副檔名才是 meta」（`.transcript.json`、`.summary-apple.json`、`.translation.json` 都排除，以後加檔案不用再改）
+- [x] 模擬器 iPhone Duo：按「翻成英文」→ 系統面板「模擬裝置上不支援翻譯」→ 關掉後區塊顯示「翻譯失敗：無法翻譯」，按鈕仍可按。放一份**假的測試譯文**（`[TEST EN] …`，測完已刪）看畫面：清單「譯」標籤、原文／譯文切換、標題／草稿／逐字稿每句（時間與標記不變）都正確。
+- [x] Mac CLI 實際翻譯（2026-11-19，下載中文（繁體）與英文後，zh-TW ↔ en 變成 `installed`；zh→en（簡體）、zh-Hant→ja 仍是 `supported`）：
+  | 錄音 | 長度 | 送出 | 時間 |
+  |---|---|---|---|
+  | mac-S37（逐字稿＋Claude 摘要＋草稿） | 3 分鐘 | 36 段 | 2.1 秒 |
+  | TED 演講（逐字稿＋草稿） | 10.4 分鐘 | 84 段 | 3.2 秒 |
+  | podcast-ep714（逐字稿＋Claude 摘要） | 51 分鐘、20,743 字 | 135 段 | 17.8 秒 |
+  - 完整性：167 句全部有譯文、沒有漏翻；英文長度約中文的 2–3.3 倍，最長 444 字的句子也完整。
+  - **Claude 摘要翻得好**：原文已經是通順、錯字修正過的中文，英文可直接讀（標題、總結、各段重點都對）。
+  - **逐字稿翻得很字面，辨識錯字會照翻**：「魚韻」（應為餘韻）→ fish rhyme、「歐s」→ Europe、「騎士店」→ knight shop、「M肉葡萄」→ M meat and grapes。Claude 會依上下文修正，翻譯器不會。
+  - 專有名詞變拼音或直譯：輝達 → Huida（應為 NVIDIA）、黃仁勳 → Huang Renxun、歐頌堡 → Ou Songbao／Fort Ausson、白馬堡 → white horse treasure、酸民 → online acid people。
+  - 同一份裡用詞不一致：情緒勒索有時 emotional blackmail、有時 emotional extortion（逐句翻、沒有上下文）。
+  - 結論：要給人看的譯文**以翻譯後的 Claude 摘要為主**，逐字稿譯文只適合對照大意。要更好的英文摘要，下一步可以讓 Claude 直接產生英文摘要（ADR 0016 研究結論），不經過翻譯器。
+- [x] 語言選擇改到詳細頁（2026-11-19，ADR 0019 修訂）：翻譯區塊直接有「翻成 ⌃」選單（✓ 已下載、↓ 需下載），選了就記住，下次預設用它；預設改成「手機語言，錄音同語言時改英文（英文錄音改繁中）」；選單列常用語言（英、日、韓、繁中）＋手機語言，拿掉跟錄音同語言的。目前譯文跟選的不一樣時顯示「目前的譯文是X」，按鈕變「重新翻譯」。設定頁保留「預設目標語言」。
+- [x] 長按逐字稿任一句：「翻譯這句」（系統翻譯面板 `.translationPresentation`，不存檔）、「從這裡播放」、「拷貝」。Duo 模擬器測過選單與面板會出現（模擬器面板只到隱私說明；選單只列目前語言，因為模擬器全部語言都是 unsupported）。
+- [ ] iPhone 實機：下載提示流程、3 分鐘與 51 分鐘錄音的翻譯時間、中翻英口語品質、語言選單的 ✓／↓ 是否正確

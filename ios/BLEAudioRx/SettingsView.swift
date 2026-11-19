@@ -1,7 +1,7 @@
 import NotesKit
 import SwiftUI
 
-/// 設定：Claude API key（存鑰匙圈）、測試連線（ADR 0016）；裝置上草稿（ADR 0018）。
+/// 設定：Claude API key（存鑰匙圈）、測試連線（ADR 0016）；裝置上草稿（ADR 0018）；翻譯目標語言（ADR 0019）。
 struct SettingsView: View {
     @ObservedObject var notes: NotesStore
     @Environment(\.dismiss) private var dismiss
@@ -40,6 +40,17 @@ struct SettingsView: View {
                     Text("摘要草稿（手機上）")
                 } footer: {
                     Text("用 Apple Intelligence 在手機上整理重點：免費、離線，逐字稿不離開手機。品質比 Claude 摘要差，只整理重點，不產生決議與待辦（ADR 0018）。")
+                }
+
+                Section {
+                    Picker("預設目標語言", selection: $notes.translationTarget) {
+                        Text("手機語言（同語言時改英文）").tag("auto")
+                        ForEach(TranslatedNotes.choices(source: ""), id: \.self) { Text(TranslatedNotes.displayName($0)).tag($0) }
+                    }
+                } header: {
+                    Text("翻譯（手機上）")
+                } footer: {
+                    Text("Apple 翻譯在手機上翻逐字稿、摘要與草稿：免費、離線，不需要 Apple Intelligence。每段錄音的翻譯區塊也可以直接選語言，選了會記住。每組語言第一次用時要下載模型（ADR 0019）。")
                 }
 
                 Section("轉文字") {
