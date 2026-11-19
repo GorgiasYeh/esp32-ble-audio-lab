@@ -16,6 +16,8 @@
 //       預設用裝置上限。--permissive 用 Apple 給摘要用的寬鬆安全過濾（預設過濾會擋情緒勒索這類話題）。
 //       --chunk 每段逐字稿最多幾個 tokens（切小段）；--points 每段最多幾個重點（只在 --permissive 有效）。
 //       逐字稿太長時會分段整理再合併。輸出 <名稱>.apple-<預算>.summary.json。
+//   swift run -c release NotesCLI summarize 逐字稿.transcript.json --engine apple --draft
+//       跟 App 草稿同一組設定（ADR 0018：寬鬆、切 800、8 點、不產生決議／待辦）。輸出 <名稱>.summary-apple.json。
 import BLEAudioKit
 import Foundation
 import NotesKit
@@ -101,6 +103,8 @@ func summarize(_ argv: [String]) async {
     let maxPoints = option("--points", in: &args).flatMap { Int($0) } ?? 5
     let permissive = args.contains("--permissive")
     args.removeAll { $0 == "--permissive" }
+    let draft = args.contains("--draft")
+    args.removeAll { $0 == "--draft" }
     let dryRun = args.contains("--dry-run")
     args.removeAll { $0 == "--dry-run" }
     guard args.count == 1 else { fail("用法：NotesCLI summarize 逐字稿.transcript.json [--markers 250,9000] [--engine claude|apple] [--budget 4096] [--model m] [--dry-run]", code: 2) }
@@ -113,11 +117,15 @@ func summarize(_ argv: [String]) async {
         if engine == "apple" {
             guard #available(macOS 26.4, *) else { fail("Apple 摘要需要 macOS 26.4 以上") }
             if let why = AppleSummarizer.unavailableReason() { fail(why) }
-            let s = AppleSummarizer(contextBudget: budget, permissiveGuardrails: permissive,
-                                    maxChunkTokens: maxChunk, maxPoints: maxPoints) { i, n in print("  第 \(i)/\(n) 步…") }
+            let step: @Sendable (Int, Int) -> Void = { i, n in print("  第 \(i)/\(n) 步…") }
+            var s = draft ? AppleSummarizer.draft(progress: step)
+                : AppleSummarizer(contextBudget: budget, permissiveGuardrails: permissive,
+                                  maxChunkTokens: maxChunk, maxPoints: maxPoints, progress: step)
+            if draft, let budget { s.contextBudget = budget }
             print("送出 \(t.segments.count) 句、\(t.text.count) 字給 Apple 裝置上模型（預算 \(budget.map(String.init) ?? "裝置上限")）…")
             let (summary, st) = try await s.summarize(t, markerFrames: markers)
-            let out = URL(fileURLWithPath: base.path + ".apple-\(st.budget)\(permissive ? "-permissive" : "")\(maxChunk.map { "-c\($0)" } ?? "")\(maxPoints != 5 ? "-p\(maxPoints)" : "").summary.json")
+            let out = draft ? base.appendingPathExtension("summary-apple.json")
+                : URL(fileURLWithPath: base.path + ".apple-\(st.budget)\(permissive ? "-permissive" : "")\(maxChunk.map { "-c\($0)" } ?? "")\(maxPoints != 5 ? "-p\(maxPoints)" : "").summary.json")
             try summary.write(to: out)
             print(String(format: "完成：預算 %d（裝置上限 %d），分 %d 段 %@，%.1f 秒，輸入 %d / 輸出 %d tokens",
                          st.budget, st.deviceContextSize, st.chunks.count, st.chunks.description, st.elapsed,

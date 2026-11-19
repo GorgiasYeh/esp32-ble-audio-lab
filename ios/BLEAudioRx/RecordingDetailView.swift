@@ -43,9 +43,10 @@ struct RecordingDetailView: View {
                 Text(m.startDate.formatted(date: .abbreviated, time: .shortened))
             }
             summarySection(m)
+            draftSection(m)
             transcriptSection(m)
         }
-        .navigationTitle(notes.summaries[m.id]?.content.title ?? "第 \(m.session) 段")
+        .navigationTitle(notes.summaries[m.id]?.content.title ?? notes.drafts[m.id]?.content.title ?? "第 \(m.session) 段")
         .toolbar { ToolbarItem(placement: .primaryAction) { shareMenu(m) } }
         .onAppear { notes.load(m) }
         .onChange(of: m.frames) { notes.load(m) }
@@ -59,25 +60,7 @@ struct RecordingDetailView: View {
             if notes.jobs[m.id] == .summarizing {
                 HStack { ProgressView(); Text("Claude 整理中…").foregroundStyle(.secondary) }
             } else if let s = notes.summaries[m.id] {
-                Text(s.content.overview)
-                ForEach(Array(s.content.sections.enumerated()), id: \.offset) { _, sec in
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(sec.heading).font(.headline)
-                        ForEach(sec.points, id: \.self) { Text("・\($0)").font(.subheadline) }
-                    }
-                }
-                if !s.content.decisions.isEmpty {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("決議").font(.headline)
-                        ForEach(s.content.decisions, id: \.self) { Label($0, systemImage: "checkmark.seal").font(.subheadline) }
-                    }
-                }
-                if !s.content.todos.isEmpty {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("待辦").font(.headline)
-                        ForEach(s.content.todos, id: \.self) { Label($0, systemImage: "circle").font(.subheadline) }
-                    }
-                }
+                summaryContent(s)
                 if notes.isSummaryStale(m) {
                     Label("逐字稿更新過，摘要可能過期", systemImage: "exclamationmark.triangle").foregroundStyle(.orange).font(.caption)
                 }
@@ -89,7 +72,7 @@ struct RecordingDetailView: View {
                     .disabled(notes.transcripts[m.id] == nil || notes.jobs[m.id] != nil)
             }
         } header: {
-            Text("摘要")
+            Text("摘要（Claude）")
         } footer: {
             if let s = notes.summaries[m.id] {
                 Text("\(s.model)・輸入 \(s.inputTokens) / 輸出 \(s.outputTokens) tokens・\(s.createdAt.formatted(date: .omitted, time: .shortened))")
@@ -97,6 +80,67 @@ struct RecordingDetailView: View {
                 Text("要先有逐字稿。")
             } else {
                 Text("會把逐字稿送到 Claude（約 US$0.01／3 分鐘）。")
+            }
+        }
+    }
+
+    /// 摘要內容：Claude 摘要與草稿共用（草稿的決議／待辦永遠是空的，不會顯示）。
+    @ViewBuilder
+    private func summaryContent(_ s: Summary) -> some View {
+        Text(s.content.overview)
+        ForEach(Array(s.content.sections.enumerated()), id: \.offset) { _, sec in
+            VStack(alignment: .leading, spacing: 4) {
+                Text(sec.heading).font(.headline)
+                ForEach(sec.points, id: \.self) { Text("・\($0)").font(.subheadline) }
+            }
+        }
+        if !s.content.decisions.isEmpty {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("決議").font(.headline)
+                ForEach(s.content.decisions, id: \.self) { Label($0, systemImage: "checkmark.seal").font(.subheadline) }
+            }
+        }
+        if !s.content.todos.isEmpty {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("待辦").font(.headline)
+                ForEach(s.content.todos, id: \.self) { Label($0, systemImage: "circle").font(.subheadline) }
+            }
+        }
+    }
+
+    // MARK: 草稿（ADR 0018）
+
+    @ViewBuilder
+    private func draftSection(_ m: RecordingMeta) -> some View {
+        Section {
+            if let p = notes.draftJobs[m.id] {
+                if p.total > 0 {
+                    ProgressView("手機上整理中…（第 \(p.step)／\(p.total) 步）", value: Double(p.step - 1), total: Double(p.total))
+                } else {
+                    HStack { ProgressView(); Text("排隊中…").foregroundStyle(.secondary) }
+                }
+            } else if let d = notes.drafts[m.id] {
+                summaryContent(d)
+                if notes.isDraftStale(m) {
+                    Label("逐字稿更新過，草稿可能過期", systemImage: "exclamationmark.triangle").foregroundStyle(.orange).font(.caption)
+                }
+                Button("重新產生草稿") { notes.draft(m) }
+                    .disabled(notes.transcripts[m.id] == nil || notes.draftUnavailableReason != nil)
+            } else if let why = notes.draftUnavailableReason {
+                Label(why, systemImage: "iphone.slash").foregroundStyle(.secondary)
+            } else {
+                Button("產生草稿") { notes.draft(m) }.disabled(notes.transcripts[m.id] == nil)
+            }
+            if let e = notes.draftErrors[m.id], notes.draftJobs[m.id] == nil {
+                Label(e, systemImage: "exclamationmark.triangle").foregroundStyle(.orange).font(.caption)
+            }
+        } header: {
+            Text("草稿（手機上・免費）")
+        } footer: {
+            if let d = notes.drafts[m.id] {
+                Text("Apple 裝置上模型・\(d.createdAt.formatted(date: .omitted, time: .shortened))・小模型可能把例子歸錯，重要內容請對照逐字稿或 Claude 摘要。")
+            } else {
+                Text("用 Apple Intelligence 在這台手機上整理：不用網路、不花錢，逐字稿不離開手機。只整理重點，不產生決議與待辦。")
             }
         }
     }
@@ -167,6 +211,11 @@ struct RecordingDetailView: View {
             if let s = notes.summaries[m.id] {
                 Button("摘要（Markdown）", systemImage: "list.bullet.rectangle") {
                     share(s.markdown, name: "摘要-S\(m.session).md")
+                }
+            }
+            if let d = notes.drafts[m.id] {
+                Button("草稿（Markdown）", systemImage: "sparkles") {
+                    share(d.markdown, name: "草稿-S\(m.session).md")
                 }
             }
         } label: {

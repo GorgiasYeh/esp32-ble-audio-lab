@@ -1,7 +1,7 @@
 import NotesKit
 import SwiftUI
 
-/// 設定：Claude API key（存鑰匙圈）、測試連線（ADR 0016）。
+/// 設定：Claude API key（存鑰匙圈）、測試連線（ADR 0016）；裝置上草稿（ADR 0018）。
 struct SettingsView: View {
     @ObservedObject var notes: NotesStore
     @Environment(\.dismiss) private var dismiss
@@ -27,6 +27,19 @@ struct SettingsView: View {
                     Text("Claude API key")
                 } footer: {
                     Text("用來產生摘要（\(Summarizer.defaultModel)）。到 platform.claude.com → API Keys 建立。只存在這台 iPhone 的鑰匙圈，不會同步到 iCloud。產生摘要時會把逐字稿送到 Anthropic。")
+                }
+
+                Section {
+                    if let why = notes.draftUnavailableReason {
+                        Label(why, systemImage: "iphone.slash").foregroundStyle(.secondary)
+                    } else {
+                        Toggle("轉完文字自動產生草稿", isOn: $notes.autoDraft)
+                    }
+                    LabeledContent("模型", value: "Apple 裝置上模型")
+                } header: {
+                    Text("摘要草稿（手機上）")
+                } footer: {
+                    Text("用 Apple Intelligence 在手機上整理重點：免費、離線，逐字稿不離開手機。品質比 Claude 摘要差，只整理重點，不產生決議與待辦（ADR 0018）。")
                 }
 
                 Section("轉文字") {

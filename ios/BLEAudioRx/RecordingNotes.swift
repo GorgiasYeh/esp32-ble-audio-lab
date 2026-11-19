@@ -5,12 +5,16 @@ import Security
 /// 每段錄音的逐字稿與摘要（ADR 0016）。檔案放在 `.baf` 旁邊：`<名稱>.transcript.json`、`<名稱>.summary.json`。
 /// - 轉文字：裝置上（SpeechTranscriber），錄音結束、從裝置同步回來時自動跑。
 /// - 摘要：Claude，要按按鈕（會花錢、要網路）。
+/// - 草稿：Apple 裝置上模型（ADR 0018），轉完文字自動跑（免費、離線），存 `<名稱>.summary-apple.json`。
 @MainActor
 final class NotesStore: ObservableObject {
     enum Job: Equatable {
         case transcribing(progress: Double)
         case summarizing
     }
+
+    /// 草稿進度：第幾步、共幾步（每段一步，最後一步寫標題與總結）；total = 0 表示排隊中。
+    struct DraftProgress: Equatable { var step: Int; var total: Int }
 
     @Published private(set) var transcripts: [String: Transcript] = [:]
     @Published private(set) var summaries: [String: Summary] = [:]
@@ -19,12 +23,26 @@ final class NotesStore: ObservableObject {
     /// 設定頁存了金鑰沒有（只記有沒有，金鑰本身不放在記憶體裡的 published 屬性）。
     @Published private(set) var hasAPIKey = APIKeyStore.load() != nil
 
+    /// 草稿跟轉文字、Claude 摘要分開記，可以同時跑。
+    @Published private(set) var drafts: [String: Summary] = [:]
+    @Published private(set) var draftJobs: [String: DraftProgress] = [:]
+    /// 草稿失敗的原因：顯示在詳細頁草稿區，不跳警告（自動跑的時候使用者沒按任何東西）。
+    @Published private(set) var draftErrors: [String: String] = [:]
+    /// 轉完文字自動產生草稿（設定頁可關；裝置不支援時不管這個開關都不跑）。
+    @Published var autoDraft = UserDefaults.standard.object(forKey: NotesStore.autoDraftKey) as? Bool ?? true {
+        didSet { UserDefaults.standard.set(autoDraft, forKey: Self.autoDraftKey) }
+    }
+    private static let autoDraftKey = "autoDraft"
+    /// 一次只跑一段錄音的草稿：新的排在前一個後面（避免同時佔用模型、手機發熱）。
+    private var draftTail: Task<Void, Never>?
+
     // MARK: 讀檔
 
     /// 進詳細頁、清單出現時讀一次（檔案小，直接讀）。
     func load(_ m: RecordingMeta) {
         transcripts[m.id] = try? Transcript.read(from: Transcript.url(forRecording: m.bafURL))
         summaries[m.id] = try? Summary.read(from: Summary.url(forRecording: m.bafURL))
+        drafts[m.id] = try? Summary.read(from: Summary.draftURL(forRecording: m.bafURL))
     }
 
     /// 逐字稿是不是對應目前的錄音檔（從裝置同步回來後檔案會變長，要重轉）。
@@ -36,6 +54,11 @@ final class NotesStore: ObservableObject {
     /// 摘要是不是用目前這份逐字稿產生的。
     func isSummaryStale(_ m: RecordingMeta) -> Bool {
         guard let s = summaries[m.id], let t = transcripts[m.id] else { return false }
+        return s.transcriptCreatedAt != t.createdAt
+    }
+
+    func isDraftStale(_ m: RecordingMeta) -> Bool {
+        guard let s = drafts[m.id], let t = transcripts[m.id] else { return false }
         return s.transcriptCreatedAt != t.createdAt
     }
 
@@ -61,6 +84,7 @@ final class NotesStore: ObservableObject {
                 }
                 try t.write(to: Transcript.url(forRecording: m.bafURL))
                 transcripts[m.id] = t
+                if autoDraft, draftUnavailableReason == nil, !t.segments.isEmpty { draft(m) }
             } catch {
                 errorMessage = "轉文字失敗：\(error.localizedDescription)"
             }
@@ -81,6 +105,39 @@ final class NotesStore: ObservableObject {
                 summaries[m.id] = s
             } catch {
                 errorMessage = "摘要失敗：\(error.localizedDescription)"
+            }
+        }
+    }
+
+    // MARK: 草稿（Apple 裝置上模型）
+
+    /// 不能產生草稿的原因；nil = 可以。每次重新查（使用者可能剛打開 Apple Intelligence、模型剛下載完）。
+    var draftUnavailableReason: String? {
+        if #available(iOS 26.4, *) { return AppleSummarizer.unavailableReason() }
+        return "需要 iOS 26.4 以上"
+    }
+
+    func draft(_ m: RecordingMeta) {
+        guard draftJobs[m.id] == nil, let t = transcripts[m.id] else { return }
+        if let why = draftUnavailableReason { draftErrors[m.id] = why; return }
+        draftErrors[m.id] = nil
+        draftJobs[m.id] = DraftProgress(step: 0, total: 0)
+        let previous = draftTail
+        draftTail = Task {
+            await previous?.value
+            defer { draftJobs[m.id] = nil }
+            guard #available(iOS 26.4, *) else { return }
+            do {
+                let s = AppleSummarizer.draft { i, n in
+                    Task { @MainActor in
+                        if self.draftJobs[m.id] != nil { self.draftJobs[m.id] = DraftProgress(step: i, total: n) }
+                    }
+                }
+                let (summary, _) = try await s.summarize(t, markerFrames: m.markers)
+                try summary.write(to: Summary.draftURL(forRecording: m.bafURL))
+                drafts[m.id] = summary
+            } catch {
+                draftErrors[m.id] = "草稿失敗：\(error.localizedDescription)"
             }
         }
     }

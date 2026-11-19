@@ -25,18 +25,27 @@ public struct AppleSummarizer: Sendable {
     public var maxChunkTokens: Int?
     /// 每段最多幾個重點（只有寬鬆模式的純文字格式用得到；結構化輸出固定 2–5 點）。
     public var maxPoints: Int
+    /// 要不要產生決議／待辦。小模型常把建議、假設寫成決議（2026-11-18 評分最大扣分來源），App 草稿不產生（ADR 0018）。
+    public var includeActionItems: Bool
     /// 每段開始時回報（第幾段、共幾段）。
     public var progress: (@Sendable (Int, Int) -> Void)?
 
     public init(contextBudget: Int? = nil, reservedForOutput: Int = 900, permissiveGuardrails: Bool = false,
-                maxChunkTokens: Int? = nil, maxPoints: Int = 5,
+                maxChunkTokens: Int? = nil, maxPoints: Int = 5, includeActionItems: Bool = true,
                 progress: (@Sendable (Int, Int) -> Void)? = nil) {
         self.contextBudget = contextBudget
         self.reservedForOutput = reservedForOutput
         self.permissiveGuardrails = permissiveGuardrails
         self.maxChunkTokens = maxChunkTokens
         self.maxPoints = maxPoints
+        self.includeActionItems = includeActionItems
         self.progress = progress
+    }
+
+    /// App 的草稿設定（ADR 0018）：實測最好的組合（寬鬆過濾＋純文字、切 800、8 點），不產生決議／待辦。
+    public static func draft(progress: (@Sendable (Int, Int) -> Void)? = nil) -> AppleSummarizer {
+        AppleSummarizer(permissiveGuardrails: true, maxChunkTokens: 800, maxPoints: 8,
+                        includeActionItems: false, progress: progress)
     }
 
     // MARK: 可用性
@@ -106,7 +115,7 @@ public struct AppleSummarizer: Sendable {
 
         // 1. 分段
         let fixed = try await model.tokenCount(for: Instructions(Self.instructions))
-            + (permissiveGuardrails ? model.tokenCount(for: Self.chunkTextFormat(maxPoints: maxPoints)) : model.tokenCount(for: ChunkNotes.generationSchema))
+            + (permissiveGuardrails ? model.tokenCount(for: Self.chunkTextFormat(maxPoints: maxPoints, actionItems: includeActionItems)) : model.tokenCount(for: ChunkNotes.generationSchema))
             + model.tokenCount(for: Self.chunkPrompt(""))
         let room = budget - fixed - reservedForOutput
         let perChunk = min(room, maxChunkTokens ?? room)
@@ -145,7 +154,8 @@ public struct AppleSummarizer: Sendable {
         let content = Summary.Content(
             title: overall.title, overview: overall.overview,
             sections: notes.map { Summary.Section(heading: $0.heading, points: $0.points) },
-            todos: Self.dedup(notes.flatMap(\.todos)), decisions: Self.dedup(notes.flatMap(\.decisions)))
+            todos: includeActionItems ? Self.dedup(notes.flatMap(\.todos)) : [],
+            decisions: includeActionItems ? Self.dedup(notes.flatMap(\.decisions)) : [])
         let s = Summary(content: content, model: "\(Self.modelName) (budget \(budget)\(permissiveGuardrails ? ", permissive" : ""))",
                         transcriptCreatedAt: transcript.createdAt,
                         inputTokens: stats.promptTokens, outputTokens: stats.outputTokens)
@@ -159,16 +169,25 @@ public struct AppleSummarizer: Sendable {
 
     // 寬鬆過濾（permissiveContentTransformations）只在回傳純文字（String）時有效；
     // 用 @Generable 時仍套用一般過濾（2026-11-18 實測）。所以寬鬆模式改用純文字＋固定格式，再自己解析。
-    static func chunkTextFormat(maxPoints: Int) -> String { """
-    請完全照下面的格式回答，不要加其他文字：
-    小標：（這一段的小標，15 字以內）
-    重點：
-    - （2 到 \(maxPoints) 點，每點一句話；例子、比喻、結論都要寫到）
-    決議：
-    - （明確講到「決定、確定、就這樣做」的事；沒有就寫「- 無」）
-    待辦：
-    - （明確講到要去做的事；沒有就寫「- 無」）
-    """ }
+    static func chunkTextFormat(maxPoints: Int, actionItems: Bool = true) -> String {
+        // 格式說明不用「（…）」佔位：模型會把括號整串照抄到每一點前面（2026-11-19 實測）。
+        let head = """
+        請完全照下面的格式回答，不要加其他文字：
+        小標：這一段的小標
+        重點：
+        - 第一個重點
+        - 第二個重點
+        規則：小標 15 字以內；重點 2 到 \(maxPoints) 點，每點一句話、40 字以內，用自己的話濃縮，不要照抄逐字稿；例子、比喻、結論都要寫到。
+        """
+        guard actionItems else { return head }
+        return head + """
+
+        決議：
+        - （明確講到「決定、確定、就這樣做」的事；沒有就寫「- 無」）
+        待辦：
+        - （明確講到要去做的事；沒有就寫「- 無」）
+        """
+    }
 
     static let overallTextFormat = """
     請完全照下面的格式回答，不要加其他文字：
@@ -181,7 +200,7 @@ public struct AppleSummarizer: Sendable {
             let n = try await Self.generate(ChunkNotes.self, prompt: prompt, model: model)
             return Part(heading: n.heading, points: n.points, decisions: n.decisions, todos: n.todos)
         }
-        return Self.parseChunk(try await Self.generateText(prompt + "\n\n" + Self.chunkTextFormat(maxPoints: maxPoints), model: model))
+        return Self.parseChunk(try await Self.generateText(prompt + "\n\n" + Self.chunkTextFormat(maxPoints: maxPoints, actionItems: includeActionItems), model: model))
     }
 
     func overallPart(prompt: String, model: SystemLanguageModel) async throws -> (title: String, overview: String) {
@@ -214,7 +233,12 @@ public struct AppleSummarizer: Sendable {
             if let v = value(line, "小標") { p.heading = v; field = ""; continue }
             for k in ["重點", "決議", "待辦"] { if let v = value(line, k) { field = k; if !v.isEmpty { add(v) } } }
             if ["重點", "決議", "待辦"].contains(where: { value(line, $0) != nil }) { continue }
-            for b in ["- ", "• ", "* "] where line.hasPrefix(b) { add(String(line.dropFirst(b.count))) }
+            if let r = line.range(of: #"^(?:[-•*]|\d+[.、)）])\s*"#, options: .regularExpression) {
+                add(String(line[r.upperBound...]))
+            } else if field == "重點", !line.isEmpty {
+                // 模型有時把重點寫在項目符號的下一行（前一行是照抄的「- 第一個重點」）。
+                add(line)
+            }
         }
         func add(_ v: String) {
             // 模型有時寫成「- - 無」：把開頭重複的項目符號都拿掉。
@@ -224,6 +248,8 @@ public struct AppleSummarizer: Sendable {
             if let r = v.range(of: #"^（\d+）\s*"#, options: .regularExpression) { v.removeSubrange(r) }
             if v.hasPrefix("（"), v.hasSuffix("）") { v = String(v.dropFirst().dropLast()) }
             guard !v.isEmpty, v != "無", v != "（無）" else { return }
+            // 照抄格式說明的佔位文字：「第一個重點」「第 2 點」。
+            if v.range(of: #"^第\s*[一二三四五六七八九十\d]+\s*個?(重點|點)$"#, options: .regularExpression) != nil { return }
             switch field { case "重點": p.points.append(v); case "決議": p.decisions.append(v); case "待辦": p.todos.append(v); default: break }
         }
         return p
@@ -231,7 +257,12 @@ public struct AppleSummarizer: Sendable {
 
     static func generateText(_ prompt: String, model: SystemLanguageModel) async throws -> String {
         let session = LanguageModelSession(model: model, instructions: Instructions(instructions))
-        do { return try await session.respond(to: prompt).content } catch let e as LanguageModelSession.GenerationError {
+        do {
+            let text = try await session.respond(to: prompt).content
+            // 除錯：NOTES_DEBUG=1 印出模型原始回應（解析不到重點時看格式哪裡不一樣）。
+            if ProcessInfo.processInfo.environment["NOTES_DEBUG"] != nil { print("----- 原始回應 -----\n\(text)\n--------------------") }
+            return text
+        } catch let e as LanguageModelSession.GenerationError {
             throw map(e)
         }
     }

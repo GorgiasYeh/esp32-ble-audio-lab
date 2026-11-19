@@ -33,6 +33,7 @@ struct RecordingMeta: Codable, Identifiable, Equatable {
     static func isMetaFile(_ url: URL) -> Bool {
         let name = url.lastPathComponent
         return url.pathExtension == "json" && !name.hasSuffix(".transcript.json") && !name.hasSuffix(".summary.json")
+            && !name.hasSuffix(".summary-apple.json")
     }
 }
 

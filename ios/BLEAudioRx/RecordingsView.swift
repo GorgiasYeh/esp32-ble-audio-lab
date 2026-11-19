@@ -101,9 +101,10 @@ struct RecordingsView: View {
     private func info(_ m: RecordingMeta) -> some View {
         let date = m.startDate.formatted(.dateTime.year().month(.twoDigits).day(.twoDigits).hour().minute())
         return VStack(alignment: .leading, spacing: 3) {
-            Text(notes.summaries[m.id]?.content.title ?? date)
+            let title = notes.summaries[m.id]?.content.title ?? notes.drafts[m.id]?.content.title
+            Text(title ?? date)
                 .font(.headline).lineLimit(2)
-            if notes.summaries[m.id] != nil {
+            if title != nil {
                 Text(date).font(.caption).foregroundStyle(.secondary)
             }
             Text("第 \(m.session) 段・\(duration(m.duration))・\(ByteCountFormatter.string(fromByteCount: Int64(m.size), countStyle: .file).replacingOccurrences(of: " ", with: "\u{00A0}"))")
@@ -118,6 +119,10 @@ struct RecordingsView: View {
                     Label("轉文字中", systemImage: "text.bubble").foregroundStyle(.secondary)
                 } else if notes.summaries[m.id] != nil {
                     Label("摘要", systemImage: "list.bullet.rectangle.fill").foregroundStyle(.blue)
+                } else if notes.draftJobs[m.id] != nil {
+                    Label("整理中", systemImage: "sparkles").foregroundStyle(.secondary)
+                } else if notes.drafts[m.id] != nil {
+                    Label("草稿", systemImage: "sparkles").foregroundStyle(.purple)
                 } else if notes.transcripts[m.id] != nil {
                     Label("逐字稿", systemImage: "text.bubble.fill").foregroundStyle(.blue)
                 }

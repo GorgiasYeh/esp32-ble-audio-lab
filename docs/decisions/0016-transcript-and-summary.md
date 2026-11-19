@@ -65,4 +65,5 @@ App 已經能收錄音、存 `.baf`（Opus 正本，ADR 0005）、播放、分�
   - 上下文小：iOS 26 約 4,096 tokens（macOS 27 實測 8,192），長錄音要分段再合併；iOS 27 另有 Private Cloud Compute 約 32K（未測）。
   - 品質：同一場演講 2–7 / 10 分（依設定），實際流程（Apple 辨識稿）約 4 分；會把例子歸錯、編出演講沒有的決議。
   - 預設安全過濾會擋談情緒勒索等正常內容；寬鬆過濾（`permissiveContentTransformations`）只在純文字輸出有效。
-  - 程式留著當實驗用：`NotesKit/AppleSummarizer.swift`、`notes-cli summarize --engine apple [--permissive] [--chunk] [--points]`。App 沒有接上。
+  - 程式留著當實驗用：`NotesKit/AppleSummarizer.swift`、`notes-cli summarize --engine apple [--permissive] [--chunk] [--points]`。
+  - 2026-11-19 以「免費離線草稿」接進 App，跟 Claude 摘要並存，見 ADR 0018。

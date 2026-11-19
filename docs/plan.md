@@ -374,3 +374,13 @@ P2 前的待決事項已全部定案。
 - 結論：流程不變（Apple 辨識 → Claude 摘要）。
 - OpenAI 金鑰：鑰匙圈 `openai-api-key`，`~/.zshrc` 匯出 `OPENAI_API_KEY`。**`security add-generic-password … -w` 互動輸入最多只收 128 字元**，OpenAI project key 有 164 字元會被截斷（API 回 401 invalid_api_key）；改用 `-w "$(pbpaste)"` 從剪貼簿存。
 - [ ] 板子錄同一段 TED 演講（喇叭播放，在家做），看麥克風＋Opus 讓字錯率增加多少
+
+### P5 App 裝置上摘要草稿（2026-11-19，ADR 0018）
+Apple 裝置上模型產生免費、離線的草稿，跟 Claude 摘要分開存（`<名稱>.summary-apple.json`），只整理重點、不產生決議／待辦。
+- [x] NotesKit：`AppleSummarizer.draft()`（寬鬆、切 800、8 點、`includeActionItems: false`）、`Summary.draftURL(forRecording:)`；CLI `summarize --engine apple --draft`
+- [x] 純文字格式改寫：格式說明不用「（…）」佔位（模型會照抄成每點前綴、還會把整段逐字稿當成一點），每點限 40 字；解析容忍照抄的「- 第一個重點」、編號、沒有項目符號的行。單元測試 5 個。
+  - TED 演講（Apple 辨識稿，10.4 分鐘）連跑 3 次：4 段、每段 3–8 點、每點最長 29 字、沒有決議／待辦，Mac 上 16–18 秒。
+- [x] App：轉完文字自動產生草稿（一次一段、排隊）；詳細頁「摘要（Claude）」＋「草稿（手機上・免費）」兩區，草稿顯示第幾步；清單標題沒有 Claude 摘要時用草稿標題、紫色「草稿」標籤；設定頁開關＋不能用的原因；分享選單加草稿 Markdown。
+- [x] 修正：`RecordingMeta.isMetaFile` 排除 `.summary-apple.json`（不然會被當成錄音的 meta 讀）。
+- [x] 模擬器 iPhone Duo（iOS 27）：**模擬器可以跑 Foundation Models**（用 Mac 的 Apple Intelligence）。3 分鐘錄音按「產生草稿」→ 3 步完成、清單與標題更新；設定頁、展開分欄正常。外文酒名照抄辨識錯字（Centlevon、Cavinetfrank），跟研究結果一致。
+- [ ] iPhone Duo 實機：自動草稿（轉完文字後）、51 分鐘 podcast 要多久、會不會發燙、進背景會不會中斷；TED 片段照 `rubric.md` 重新評分

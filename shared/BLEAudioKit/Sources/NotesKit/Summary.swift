@@ -57,6 +57,11 @@ public struct Summary: Codable, Equatable, Sendable {
         baf.deletingPathExtension().appendingPathExtension("summary.json")
     }
 
+    /// 裝置上模型的草稿（ADR 0018）：`S12.baf` → `S12.summary-apple.json`，跟 Claude 摘要分開存。
+    public static func draftURL(forRecording baf: URL) -> URL {
+        baf.deletingPathExtension().appendingPathExtension("summary-apple.json")
+    }
+
     public func write(to url: URL) throws {
         let e = JSONEncoder()
         e.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
