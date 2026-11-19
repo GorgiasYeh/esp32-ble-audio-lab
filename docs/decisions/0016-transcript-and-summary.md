@@ -57,3 +57,12 @@ App 已經能收錄音、存 `.baf`（Opus 正本，ADR 0005）、播放、分�
 - 每次摘要約 US$0.05（一小時錄音、Sonnet 5.5，估計）。
 - 待驗證：zh-TW 是否在 `SpeechTranscriber.supportedLocales`、模型能否下載；中英夾雜的辨識品質（跟 E2 一樣用 `tools/asr-cer.py` 比）。
 - 之後（不在這次範圍）：邊錄邊轉、跨錄音搜尋、OpenAI 轉錄當備案、說話者標示、自訂提示詞。
+
+## 後續驗證（2026-11-18）
+細節見 `docs/research/stt-summary-apis.md` §1.1、§2.1，評分清單在 `recordings/e-stage/ted/rubric.md`（不進版控）。
+- **A1（Apple 辨識）維持**：zh-TW 已支援。人工參考稿（TED中文 台灣講者 10 分鐘）字錯率 Apple 4.2%、OpenAI `gpt-transcribe` 3.3%（每小時約 US$0.27）。Claude 用 Apple 辨識稿摘要得 10 / 10，用人工稿 9.6，**辨識錯字不影響摘要**，所以不加 OpenAI。
+- **摘要維持 Claude**；Apple 裝置上模型（Foundation Models）評估後不採用：
+  - 上下文小：iOS 26 約 4,096 tokens（macOS 27 實測 8,192），長錄音要分段再合併；iOS 27 另有 Private Cloud Compute 約 32K（未測）。
+  - 品質：同一場演講 2–7 / 10 分（依設定），實際流程（Apple 辨識稿）約 4 分；會把例子歸錯、編出演講沒有的決議。
+  - 預設安全過濾會擋談情緒勒索等正常內容；寬鬆過濾（`permissiveContentTransformations`）只在純文字輸出有效。
+  - 程式留著當實驗用：`NotesKit/AppleSummarizer.swift`、`notes-cli summarize --engine apple [--permissive] [--chunk] [--points]`。App 沒有接上。

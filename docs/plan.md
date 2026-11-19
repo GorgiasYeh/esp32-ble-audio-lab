@@ -363,3 +363,14 @@ P2 前的待決事項已全部定案。
 
 **驗收**：用自己的聲音錄 5 分鐘（含 2 個標記），iPhone 上 1 分鐘內出逐字稿，摘要依標記分段、內容正確。
 **結果**：
+
+### P4 研究：辨識與摘要的替代方案（2026-11-18，Mac）
+細節：`docs/research/stt-summary-apis.md` §1.1、§2.1。結論寫進 ADR 0016「後續驗證」。
+- [x] Apple 裝置上模型摘要：`AppleSummarizer`（分段 → 每段整理 → 合併標題總結），`notes-cli summarize --engine apple [--budget 4096] [--permissive] [--chunk 800] [--points 8]`
+  - 51 分鐘 podcast：4K 預算分 6 段、46 秒；Claude 13.9 秒、約 US$0.06，涵蓋整集結構，Apple 漏掉整段話題。
+  - 預設安全過濾擋下 TED 演講（情緒勒索話題）；寬鬆過濾只在純文字輸出有效 → 加 `--permissive` 純文字＋解析模式。
+- [x] OpenAI `gpt-transcribe` 字錯率：TED中文 人工文字稿當參考，Apple 4.2%、OpenAI 3.3%、本機 whisper 失敗（簡體＋重複幻覺）。
+- [x] 摘要評分（12 點清單，先寫清單再看摘要）：Claude 10 / 9.6；Apple 最好 7.1（人工稿、切 800 tokens、8 點），實際流程（Apple 辨識稿）4.2。
+- 結論：流程不變（Apple 辨識 → Claude 摘要）。
+- OpenAI 金鑰：鑰匙圈 `openai-api-key`，`~/.zshrc` 匯出 `OPENAI_API_KEY`。**`security add-generic-password … -w` 互動輸入最多只收 128 字元**，OpenAI project key 有 164 字元會被截斷（API 回 401 invalid_api_key）；改用 `-w "$(pbpaste)"` 從剪貼簿存。
+- [ ] 板子錄同一段 TED 演講（喇叭播放，在家做），看麥克風＋Opus 讓字錯率增加多少

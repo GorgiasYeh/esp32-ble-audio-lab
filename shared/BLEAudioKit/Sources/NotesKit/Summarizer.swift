@@ -20,6 +20,7 @@ public enum SummarizerError: Error, LocalizedError, Equatable {
         case .missingAPIKey: return "沒有設定 Claude API key"
         case .emptyTranscript: return "逐字稿是空的，沒有東西可以摘要"
         case .http(let s, let m): return "Claude API 錯誤（HTTP \(s)）：\(m)"
+        case .refusal("apple-guardrail"): return "Apple 模型的安全過濾拒絕產生摘要（可試 permissive 過濾）"
         case .refusal(let c): return "Claude 拒絕產生摘要" + (c.map { "（\($0)）" } ?? "")
         case .truncated: return "摘要太長被截斷（max_tokens）"
         case .badResponse(let m): return "Claude 回應格式不對：\(m)"

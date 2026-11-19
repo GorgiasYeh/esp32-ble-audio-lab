@@ -11,6 +11,11 @@
 //       --markers 是標記的 frame 序號（20 ms 一個，跟 RecordingMeta.markers 相同）。
 //       --dry-run 只印出要送的內容，不送出。
 //       輸出到逐字稿旁邊的 <名稱>.summary.json，並印出 Markdown。
+//   swift run -c release NotesCLI summarize 逐字稿.transcript.json --engine apple [--budget 4096] [--permissive] [--chunk 800] [--points 8] [--markers …]
+//       用 Apple 裝置上模型（Foundation Models）摘要：免費、離線。--budget 限制上下文（模擬 iOS 26 的 4K），
+//       預設用裝置上限。--permissive 用 Apple 給摘要用的寬鬆安全過濾（預設過濾會擋情緒勒索這類話題）。
+//       --chunk 每段逐字稿最多幾個 tokens（切小段）；--points 每段最多幾個重點（只在 --permissive 有效）。
+//       逐字稿太長時會分段整理再合併。輸出 <名稱>.apple-<預算>.summary.json。
 import BLEAudioKit
 import Foundation
 import NotesKit
@@ -90,13 +95,37 @@ func summarize(_ argv: [String]) async {
     var args = argv
     let markers = (option("--markers", in: &args) ?? "").split(separator: ",").compactMap { UInt32($0.trimmingCharacters(in: .whitespaces)) }
     let model = option("--model", in: &args) ?? Summarizer.defaultModel
+    let engine = option("--engine", in: &args) ?? "claude"
+    let budget = option("--budget", in: &args).flatMap { Int($0) }
+    let maxChunk = option("--chunk", in: &args).flatMap { Int($0) }
+    let maxPoints = option("--points", in: &args).flatMap { Int($0) } ?? 5
+    let permissive = args.contains("--permissive")
+    args.removeAll { $0 == "--permissive" }
     let dryRun = args.contains("--dry-run")
     args.removeAll { $0 == "--dry-run" }
-    guard args.count == 1 else { fail("用法：NotesCLI summarize 逐字稿.transcript.json [--markers 250,9000] [--model m] [--dry-run]", code: 2) }
+    guard args.count == 1 else { fail("用法：NotesCLI summarize 逐字稿.transcript.json [--markers 250,9000] [--engine claude|apple] [--budget 4096] [--model m] [--dry-run]", code: 2) }
     let src = URL(fileURLWithPath: args[0])
+    // name.transcript.json → name.summary.json（apple 另存 name.apple-<預算>.summary.json，方便跟 Claude 比較）
+    let base = src.deletingPathExtension().deletingPathExtension()
 
     do {
         let t = try Transcript.read(from: src)
+        if engine == "apple" {
+            guard #available(macOS 26.4, *) else { fail("Apple 摘要需要 macOS 26.4 以上") }
+            if let why = AppleSummarizer.unavailableReason() { fail(why) }
+            let s = AppleSummarizer(contextBudget: budget, permissiveGuardrails: permissive,
+                                    maxChunkTokens: maxChunk, maxPoints: maxPoints) { i, n in print("  第 \(i)/\(n) 步…") }
+            print("送出 \(t.segments.count) 句、\(t.text.count) 字給 Apple 裝置上模型（預算 \(budget.map(String.init) ?? "裝置上限")）…")
+            let (summary, st) = try await s.summarize(t, markerFrames: markers)
+            let out = URL(fileURLWithPath: base.path + ".apple-\(st.budget)\(permissive ? "-permissive" : "")\(maxChunk.map { "-c\($0)" } ?? "")\(maxPoints != 5 ? "-p\(maxPoints)" : "").summary.json")
+            try summary.write(to: out)
+            print(String(format: "完成：預算 %d（裝置上限 %d），分 %d 段 %@，%.1f 秒，輸入 %d / 輸出 %d tokens",
+                         st.budget, st.deviceContextSize, st.chunks.count, st.chunks.description, st.elapsed,
+                         st.promptTokens, st.outputTokens))
+            print("→ \(out.path)\n")
+            print(summary.markdown)
+            return
+        }
         let key = ProcessInfo.processInfo.environment["ANTHROPIC_API_KEY"] ?? ""
         let s = Summarizer(apiKey: dryRun ? "dry-run" : key, model: model)
         if dryRun {
@@ -108,8 +137,6 @@ func summarize(_ argv: [String]) async {
         print("送出 \(t.segments.count) 句、\(t.text.count) 字給 \(model)…")
         let began = Date()
         let summary = try await s.summarize(t, markerFrames: markers)
-        // name.transcript.json → name.summary.json
-        let base = src.deletingPathExtension().deletingPathExtension()
         let out = base.appendingPathExtension("summary.json")
         try summary.write(to: out)
         print(String(format: "完成：%@，%.1f 秒，輸入 %d / 輸出 %d tokens", summary.model,
