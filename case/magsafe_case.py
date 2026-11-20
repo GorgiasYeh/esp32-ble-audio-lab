@@ -59,7 +59,7 @@ RIM_T, RIM_H = 1.2, 1.5  # 背蓋插入前殼的定位邊（厚、高）。0.6 �
 RING_OD, RING_ID = 54.1, 46.0
 RING_T = 0.8            # 貼片厚度，買到後量了再改
 RING_FIT = 0.2
-RING_GROOVE = True      # 背面挖磁吸環凹槽（貼片貼進去齊平）。False = 平背面，貼片凸出 RING_T。
+RING_GROOVE = False     # 第二次試印：凹槽印得不好，改回平背面。True = 背面挖磁吸環凹槽（貼片貼進去齊平）。False = 平背面，貼片凸出 RING_T。
 
 # 螢幕窗（估：由原廠外殼圖推算，見 docs/hardware/board.md）
 WINDOW = 28.0           # 原廠窗 27.8；實測可視區 27.5
@@ -73,10 +73,17 @@ def bxy(bx, by_down):
 
 # 以下零件位置都是從板子背面照片量的（約 19.2 px/mm，誤差約 ±0.5 mm）。
 SCREEN_C = bxy(17.0, 19.6)                 # 估：螢幕中心
-HEADER = (bxy(26.2, 31.5), bxy(32.7, 14.1))   # 排母（左下、右上）
+# 排母（左下、右上）。原本照片估 bxy(26.2, 31.5)–bxy(32.7, 14.1)，6.5 × 17.4，比 2×6 排母本體
+# （約 5.1 × 15.3）大一圈。第二次試印從背蓋開孔量：排母貼著開孔下緣、右緣，上面空約 2 mm。
+# 改成實際本體位置（±0.3）。
+HEADER = ((30.3, 17.8), (35.5, 33.4))
+HEADER_CLEAR = 0.5      # 開孔每邊比排母大多少
 USB_C = bxy(16.85, BOARD_H)                # USB-C 中心（在板子下緣）
 USB_Z = BOARD_BACK_Z + 0.75               # USB-C 中心高度（試印照片量：比舊值 +1.6 低約 0.9）
-USB_OPEN = (13.0, 8.0)                     # USB-C 開口（寬、高）：插頭外殼要整個伸進側壁（插座面在外表面內約 1.8）
+# USB-C 開口（寬、高）：插頭外殼要整個伸進側壁（插座面在外表面內約 1.8），所以開口要比插頭外殼大。
+# USB Type-C 規格的插頭外殼最大 12.35 × 6.5 → 13 × 7，兩端全圓（跑道形，跟插頭外殼同形狀）。
+# 原本 13 × 8、圓角 2.5：洞頂平的那段 8 mm 要放支撐，拆完邊緣毛毛的；全圓後平的只剩 6 mm，直接橋接。
+USB_OPEN = (13.0, 7.0)
 SD_C = bxy(0.0, 14.1)                      # SD 卡槽中心（在板子左緣）
 SD_OPEN = (13.0, 3.0)
 BTN_BOOT = bxy(0.0, 26.0)
@@ -89,8 +96,9 @@ BTN_Z = BOARD_BACK_Z + 2.5   # 按鍵中心高度（試印照片量：按鍵頭�
 # 按下去整顆滑動去壓按鍵，放開靠按鍵自己的彈簧推回來，沒有會彎、會疲勞的地方。
 # （之前試過：PWR 彈性舌片 → 不採用；PWR 大洞 → 按鍵頭太深、不好按。）
 BTN_CAPS = {            # 名稱: (中心 Y, 桿徑, 凸出外表面多少)
-    "PWR": (BTN_PWR[1], 4.0, 1.0),
-    "BOOT": (BTN_BOOT[1], 2.5, 0.6),   # 燒錄才用：桿細、凸出少，口袋裡比較不會誤按
+    # 第二次試印後加大、加高（原本 PWR Ø4.0 凸 1.0、BOOT Ø2.5 凸 0.6：太小、太平，不好按）
+    "PWR": (BTN_PWR[1], 5.0, 2.0),
+    "BOOT": (BTN_BOOT[1], 4.0, 1.5),
 }
 CAP_HOLE_CLEAR = 0.6    # 孔徑 = 桿徑 + 0.6（0.6 噴嘴印的孔會偏小，太緊會卡住）
 CAP_FLANGE_LIP = 1.0    # 凸緣比桿每邊大 1.0（比孔每邊大 0.7）
@@ -266,7 +274,8 @@ def front_shell():
     ribs = [
         # 左上這根延伸到側壁，跟螺柱連成一塊（原本肋和螺柱之間有 0.4 mm 的楔形窄縫）
         box(BOARD_X0 + 0.0, top + 0.3, z0, BOARD_X0 + 5.0, OUT_H - WALL + 0.01, z1),
-        box(BOARD_X0 + 29.0, top + 0.3, z0, BOARD_X0 + 34.0, top + 1.5, z1),   # 厚 1.2
+        # 上側這根也延伸到側壁（原本離側壁 4.5 mm，是獨立的孤島，噴嘴每層要跳過去，會拉絲）
+        box(BOARD_X0 + 29.0, top + 0.3, z0, BOARD_X0 + 34.0, OUT_H - WALL + 0.01, z1),
         box(BOARD_X0 + BOARD_W + 0.3, bxy(0, 31.5)[1], z0,
             BOARD_X0 + BOARD_W + 1.5, bxy(0, 16.0)[1], z1),   # 厚 1.2
         # 左下：停在 PWR 大洞前 0.5（不然肋的尾巴會懸在洞口）
@@ -277,10 +286,22 @@ def front_shell():
     for r in ribs:
         shell += r
 
+    # 連接片：把原本獨立的柱子、肋、喇叭框跟側壁連成一塊（試印：孤島之間每層來回跳，拉絲很多）。
+    # 寬 1.2 = 兩條線。
+    # 右側定位肋 → 喇叭框下緣 → 右側壁：一整片，高度到肋頂（肋比喇叭框高，
+    # 只連到框的話，框頂以上的肋還是孤島）。在喇叭框下緣，避開上半段的走線缺口。
+    rib_x0 = BOARD_X0 + BOARD_W + 0.3
+    shell += box(rib_x0 + 0.5, fy0 - fw, z0, OUT_W - WALL + 0.01, fy0 - fw + 1.2, z1)
+    # 喇叭框上緣 ↔ 右側壁
+    fx1, fy1 = fx0 + SPK_W + 0.4 + fw, fy0 + SPK_H + 0.4 + fw
+    shell += box(fx1 - 0.5, fy1 - 1.2, FRONT_T - 0.01, OUT_W - WALL + 0.01, fy1, FRONT_T + 3.0)
+
     # 板子下方兩個鎖孔的正面支撐柱：螢幕只撐住板子中間，下緣要靠這兩根。
     # （上方兩個鎖孔附近有螢幕排線，不放。）
     for (x, y) in BOARD_HOLES[2:]:
         shell += cyl(x, y, FRONT_T - 0.01, BOARD_FRONT_Z - 0.05, 3.6)
+        # 連到下側壁（原本離側壁 0.9 mm，是孤島）
+        shell += box(x - 1.0, WALL - 0.01, FRONT_T - 0.01, x + 1.0, y, BOARD_FRONT_Z - 0.05)
 
     # 背蓋螺柱
     for (x, y) in SCREWS:
@@ -299,7 +320,7 @@ def front_shell():
 
     # 側壁開孔
     ux, _ = USB_C
-    shell -= wall_hole("y", (ux, USB_Z), USB_OPEN, -0.1, WALL + 0.5, r=2.5)
+    shell -= wall_hole("y", (ux, USB_Z), USB_OPEN, -0.1, WALL + 0.5, r=USB_OPEN[1] / 2)
     sd_z = BOARD_BACK_Z + 1.5
     shell -= wall_hole("x", (SD_C[1], sd_z), SD_OPEN, -0.1, WALL + 0.5, r=1.0)
     # SD 卡指甲槽：側壁外面挖一個淺圓弧
@@ -345,12 +366,17 @@ def back_cover():
         # 下面兩根離定位邊很近（留下 0.4 mm 楔形窄縫），在定位邊高度內直接連起來
         if y < CENTER[1]:
             plate += box(x - 1.8, WALL + FIT + 0.5, z0 - RIM_H, x + 1.8, y, z0 + 0.01)
-        # 離左右定位邊不到 1 mm 的也橫向連起來（左下那根離左邊只有約 0.55 mm）
+        # 離左右定位邊不到 3 mm 的也橫向連起來（左下那根離左邊只有約 0.55 mm；
+        # 左上那根約 1.5 mm，原本是孤島，噴嘴每層要跳過去會拉絲）
         rim_in = WALL + FIT + RIM_T
-        if x - 1.8 - rim_in < 1.0:
+        if x - 1.8 - rim_in < 3.0:
             plate += box(WALL + FIT + 0.5, y - 1.8, z0 - RIM_H, x, y + 1.8, z0 + 0.01)
-        if (OUT_W - rim_in) - (x + 1.8) < 1.0:
+        if (OUT_W - rim_in) - (x + 1.8) < 3.0:
             plate += box(x, y - 1.8, z0 - RIM_H, OUT_W - WALL - FIT - 0.5, y + 1.8, z0 + 0.01)
+        # 上面的柱子往上連到上側定位邊（旁邊有前殼螺柱的就不行，那根已經橫向連了）
+        near_boss = any(abs(x - sx) < 1.8 + BOSS_D / 2 + FIT + 0.2 for sx, sy in SCREWS if sy > CENTER[1])
+        if y > CENTER[1] and not near_boss:
+            plate += box(x - 1.8, y, z0 - RIM_H, x + 1.8, OUT_H - WALL - FIT - 0.5, z0 + 0.01)
 
     # 插頭凹槽（底部留 POCKET_SKIN）
     for (px0, py0), (px1, py1) in PLUG_POCKETS:
@@ -365,7 +391,8 @@ def back_cover():
 
     # 排母開孔
     (hx0, hy0), (hx1, hy1) = HEADER
-    plate -= box(hx0 - 0.4, hy0 - 0.4, z0 - RIM_H - 1, hx1 + 0.4, hy1 + 0.4, TOTAL_T + 1)
+    k = HEADER_CLEAR
+    plate -= box(hx0 - k, hy0 - k, z0 - RIM_H - 1, hx1 + k, hy1 + k, TOTAL_T + 1)
 
     # 磁吸環凹槽（貼手機那面），環貼進去後與背面齊平。
     # 列印時這面朝下：凹槽頂是一圈 4 mm 寬的橋接（PETG 15 mm 以內的橋接一般不太垂）。

@@ -2,8 +2,8 @@
 
 - 前殼放左邊、背蓋放右邊，間隔 10 mm（PrusaSlicer 命令列的 --merge 在 2.9.7 會失敗，所以自己排）。
 - 按鍵帽（button_caps.stl）也排在同一盤（前殼上方）。
-- 只在 USB-C 開孔放「支撐強制區」（SupportEnforcer）：切片時只有這裡長支撐，
-  其他地方（SD、按鍵帽孔、麥克風孔）照樣用橋接。slice.sh 要開 support_material、關 auto。
+- 只在磁吸環凹槽上下兩端放「支撐強制區」（SupportEnforcer）：切片時只有這裡長支撐，
+  其他地方（USB-C、SD、按鍵帽孔、麥克風孔）照樣用橋接。slice.sh 要開 support_material、關 auto。
 """
 import struct
 import zipfile
@@ -32,12 +32,19 @@ def box_tris(x0, y0, z0, x1, y1, z1):
     return v[np.array(f)]
 
 
+USB_SUPPORT = False
+
+
 def enforcers():
     """前殼列印方向（Z=0 是螢幕面，朝下）的支撐強制區。"""
     ux = c.USB_C[0]
     usb_z = c.USB_Z
     w, h = c.USB_OPEN
     # 強制區只畫在牆裡面（不超出外表面）：超出的話，PrusaSlicer 會在牆外從平台長一根支撐塔上來。
+    # USB-C 開孔改成跑道形（兩端全圓）後，洞頂平的只剩 6 mm，直接橋接，不放支撐。
+    # 要放回來：USB_SUPPORT = True。
+    if not USB_SUPPORT:
+        return []
     return [
         # USB-C：下側壁（Y 0–WALL）
         box_tris(ux - w / 2 - 0.5, 0.1, usb_z - h / 2 - 0.5, ux + w / 2 + 0.5, c.WALL + 0.5, usb_z + h / 2 + 0.5),
@@ -77,13 +84,17 @@ def main():
     back[:, :, 0] += c.OUT_W + GAP
     caps = read_stl(OUT / "button_caps.stl")   # 已經排在前殼上方
     part = np.concatenate([front, back, caps])
-    enf = np.concatenate(enforcers() + ring_enforcers())
+    enf_list = enforcers() + ring_enforcers()
 
     v1, t1 = indexed(part)
-    v2, t2 = indexed(enf)
-    verts = np.vstack([v1, v2])
-    tris = np.vstack([t1, t2 + len(v1)])
     n1 = len(t1)
+    if enf_list:   # USB_SUPPORT = False、RING_GROOVE = False 時沒有支撐強制區
+        v2, t2 = indexed(np.concatenate(enf_list))
+        verts = np.vstack([v1, v2])
+        tris = np.vstack([t1, t2 + len(v1)])
+    else:
+        t2 = np.zeros((0, 3), int)
+        verts, tris = v1, t1
 
     vx = "\n".join(f'<vertex x="{x:.5f}" y="{y:.5f}" z="{z:.5f}"/>' for x, y, z in verts)
     tx = "\n".join(f'<triangle v1="{a}" v2="{b}" v3="{d}"/>' for a, b, d in tris)
@@ -107,6 +118,11 @@ def main():
 </build>
 </model>
 """
+    enf_xml = "" if not len(t2) else f"""<volume firstid="{n1}" lastid="{len(tris) - 1}">
+<metadata type="volume" key="name" value="support_usbc_ring"/>
+<metadata type="volume" key="volume_type" value="SupportEnforcer"/>
+</volume>
+"""
     config = f"""<?xml version="1.0" encoding="UTF-8"?>
 <config>
 <object id="1" instances_count="1">
@@ -115,11 +131,7 @@ def main():
 <metadata type="volume" key="name" value="front_and_back"/>
 <metadata type="volume" key="volume_type" value="ModelPart"/>
 </volume>
-<volume firstid="{n1}" lastid="{len(tris) - 1}">
-<metadata type="volume" key="name" value="support_usbc_ring"/>
-<metadata type="volume" key="volume_type" value="SupportEnforcer"/>
-</volume>
-</object>
+{enf_xml}</object>
 </config>
 """
     ct = """<?xml version="1.0" encoding="UTF-8"?>
