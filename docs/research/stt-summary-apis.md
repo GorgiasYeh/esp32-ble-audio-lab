@@ -195,6 +195,15 @@ it-CH, ja, ko, ms, nb, nl, nl-BE, pl, pt, pt-PT, ru, sv, th, tr, uk, vi, zh, zh-
 - 中文有 `zh`（簡體）、`zh-TW`、`zh-HK`。用 `zh-Hant` 查也回 `installed`。
 - 清單可能因系統版本、地區不同，**App 執行時要查，不要寫死**。
 
+**iOS 支援語系**（2026-11-19，iPhone Duo 模擬器 iOS 27.1；命令列程式編成模擬器版，用 `xcrun simctl spawn booted` 執行）
+- `supportedLanguages` 一樣 47 個、25 種語言，跟 macOS 27.2 完全相同（`maximalIdentifier` 逐一比對）。
+  中文是 `zh-Hans-CN`、`zh-Hant-TW`、`zh-Hant-HK`；App 選單的英、日、韓、繁中都在。
+- 模擬器上 `status(from:to:)` 每組都回 `unsupported`（zh-Hant → en / ja / ko），同一時間 Mac 回 `installed`：
+  模擬器知道有哪些語言，但沒有翻譯引擎，只能測畫面。
+- 繁 ↔ 簡（zh-Hant → zh-Hans）在 Mac 也是 `unsupported`：框架不做簡繁轉換，跟 App 把簡繁當同一種語言一致。
+- 網路上找不到 Apple 官方的 iOS 語言清單（各家數字不一，多半是講「翻譯」App 或即時翻譯，不是 framework）。
+- 實機（地區設定不同時）與 iOS 26 的清單還沒查。
+
 **Mac 實測**（macOS 27.2.1，Swift 命令列程式，用 `TranslationSession(installedSource:target:)`，不需要 SwiftUI）
 - 語言狀態：en↔zh-Hant、en→zh-Hans、en→ja、ja→zh-Hant 都是 `installed`（這台 Mac 本來就下載過；新 iPhone 不一定有）。
 - 速度：第一句 1.1 秒（載入模型），之後每句 0.3–0.4 秒。
@@ -230,6 +239,8 @@ it-CH, ja, ko, ms, nb, nl, nl-BE, pl, pt, pt-PT, ru, sv, th, tr, uk, vi, zh, zh-
 - [x] Apple Translation 在 Mac 能不能不靠 SwiftUI 翻譯（§3：能；技術描述正確，口語、專案用語會錯）
 - [ ] Translation 長篇逐字稿（批次 `translations(from:)`）的速度與品質
 - [ ] iPhone 上語言模型未下載時的流程（`.supported` → 下載提示）
+- [x] iOS 上 Translation 支援哪些語言（§3：iOS 27.1 模擬器 47 個，跟 macOS 相同）
+- [ ] iPhone 實機、iOS 26 的 Translation 語言清單
 - [ ] 選定後寫 ADR
 
 ## 來源
