@@ -49,7 +49,7 @@ final class AccessorySetup: ObservableObject {
         d.bluetoothServiceUUID = AudioProtocol.serviceUUID
         d.supportedOptions = .bluetoothPairingLE
         let image = UIImage(systemName: "mic.circle.fill") ?? UIImage()
-        let item = ASPickerDisplayItem(name: "BLE Audio 錄音機", productImage: image, descriptor: d)
+        let item = ASPickerDisplayItem(name: "耳語 錄音機", productImage: image, descriptor: d)
         lastError = nil
         session.showPicker(for: [item]) { [weak self] error in
             guard let error else { return }

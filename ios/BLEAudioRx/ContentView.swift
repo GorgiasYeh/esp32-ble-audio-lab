@@ -113,7 +113,7 @@ private struct DeviceTab: View {
                 }
             }
             .monospacedDigit()
-            .navigationTitle("BLE Audio Rx")
+            .navigationTitle("耳語")
         }
     }
 

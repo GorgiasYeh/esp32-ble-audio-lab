@@ -1,4 +1,6 @@
-# ios — BLE Audio Rx
+# ios — 耳語（BLEAudioRx）
+
+App 顯示名稱「耳語」，icon 是電子紙波形（ADR 0020；icon 用 `tools/make-app-icon.swift` 產生）。
 
 SwiftUI iPhone App（iOS 17+，協定 v0.2）：連線裝置、從 App 或裝置按鍵開始 / 標記 / 停止錄音、把即時串流存成 `.baf`、播放與匯出 m4a；另保留 E0.5 的收包統計與 log。
 
