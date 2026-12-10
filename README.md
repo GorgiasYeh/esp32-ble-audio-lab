@@ -14,6 +14,7 @@ BLE 串流到 iPhone / Mac，以及斷線時用 SD 卡補傳。
 | `docs/plan.md` | 實驗清單與驗收條件 |
 | `firmware/` | ESP-IDF 專案 |
 | `ios/` | iOS BLE 接收端原型 |
+| `android/` | Android 版「耳語」（Kotlin + Compose，ADR 0021） |
 | `mac-sim/` | Mac 模擬裝置（CBPeripheralManager） |
 | `shared/BLEAudioKit/` | 共用 Swift 套件：協定、統計、傳輸層抽象、虛擬裝置 |
 | `scripts/` | 工具腳本 |

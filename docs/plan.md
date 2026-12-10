@@ -414,3 +414,33 @@ Apple Translation framework 在手機上翻逐字稿、Claude 摘要、草稿：
 - [x] 顯示名稱改「耳語」（主畫面、首頁標題、配對選單）；target / bundle id 不變，資料與配對保留。
 - [x] Icon：電子紙波形（`tools/make-app-icon.swift` 產生 1024 PNG，新增 `Assets.xcassets`）。Duo 模擬器主畫面確認。
 - [ ] iPhone 實機看主畫面與配對選單名稱
+
+## E8 Android 版「耳語」（ADR 0021）
+開發環境（2026-12-10，brew）：JDK 17、Gradle 9.9.3、Android SDK（`/opt/homebrew/share/android-commandlinetools`）、模擬器 `erh-yu-api36`（Pixel 8、Android 16、arm64）。
+
+### A1 專案骨架、`:core` 協定
+- [x] `android/`：Gradle（wrapper 9.9.3、AGP 9.5.3、Kotlin 2.5.0）、`:core`（純 JVM）＋ `:app`（Compose），四個分頁骨架。模擬器跑起來、可切換分頁（2026-12-10）。
+- [x] `:core` 讀得到 `vectors.txt`（`GoldenVectorsTest` 2 項過）。
+- [ ] 協定 v0.2 編解碼移植到 Kotlin，每個 golden vector 都跟 Swift／C 相同
+- [ ] `.baf` 讀寫、補傳、收包統計
+
+**驗收**：`./gradlew :core:test` 全部 golden vectors 通過。
+
+### A2 虛擬裝置、Opus
+- [ ] `VirtualDevice` + `LoopbackLink`、虛擬裝置面板（電子紙、PWR、觸控、LED）
+- [ ] MediaCodec Opus 編碼（虛擬裝置）與解碼（播放）
+
+### A3 錄音清單、播放、診斷
+- [ ] 清單、播放、匯出 m4a、刪除；診斷頁收包統計與 log
+
+### A4 BLE 實機
+- [ ] `BleLink`、CompanionDeviceManager 首次設定、配對、foreground service
+- [ ] 手機 + mac-sim，再手機 + 板子
+
+### A5 轉文字、Claude 摘要
+- [ ] 先在手機確認 ML Kit GenAI 語音支援 zh-TW
+- [ ] 轉文字、Claude 摘要（Java SDK，金鑰存 Android Keystore）
+
+### A6 草稿、翻譯
+- [ ] 確認手機支援 Gemini Nano Prompt API；ML Kit `zh` 譯文是繁體還是簡體
+- [ ] 裝置上草稿、翻譯

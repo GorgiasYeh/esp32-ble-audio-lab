@@ -1,0 +1,103 @@
+# 0021 Android 版「耳語」
+
+- 日期：2026-12-10
+- 狀態：採用（架構與階段）；轉文字、草稿、翻譯的引擎待實機驗證後再確認
+
+## 背景
+iOS 版「耳語」（`ios/`，約 7,500 行 Swift，含 `shared/BLEAudioKit`）已完成：連線裝置、錄音存 `.baf`、播放／匯出、虛擬裝置、
+轉文字（ADR 0016）、Claude 摘要、裝置上草稿（ADR 0018）、翻譯（ADR 0019）。使用者想要 **Android 版、功能跟 iOS 一樣**，手邊有 Android 手機可實測。
+
+開發環境（2026-12-10，Mac arm64，全部 brew 安裝）：
+- JDK `openjdk@17`（17.0.21）、Gradle 9.9.3、`android-commandlinetools`（SDK 在 `/opt/homebrew/share/android-commandlinetools`）。
+- SDK：platform-tools、`platforms;android-36`、`platforms;android-37.1`、build-tools 36.1.0（AGP 自動補 36.0.0）、emulator。
+  最新 AndroidX（Compose BOM 2026.12、core-ktx 1.19）要求 compileSdk 37.1，所以 `compileSdk` 用 37.1、`targetSdk` 維持 36。
+- 模擬器 `erh-yu-api36`：Pixel 8、Android 16（API 36）、Play 商店映像、arm64-v8a。
+- Android Gradle Plugin 9.5.3（內建 Kotlin 2.5.0，不用另外套 `kotlin-android` plugin）。最小 Kotlin APK 已在模擬器跑通。
+
+跟 iOS 不同、要另外決定的地方：
+- Android 沒有 AccessorySetupKit、`SpeechTranscriber`、Apple Foundation Models、Translation framework。
+- 背景收 BLE：iOS 用 `bluetooth-central` 背景模式；Android 要 foreground service。
+- 模擬器跟 iOS 模擬器一樣**沒有藍牙**，要靠虛擬裝置。
+
+## 選項
+### A. 語言與 UI
+1. **Kotlin + Jetpack Compose（原生）**：BLE、MediaCodec、ML Kit 都是一級支援。
+2. Kotlin Multiplatform，跟 iOS 共用：iOS 已經是 Swift，要改寫 iOS 才有意義，範圍太大。
+3. Flutter / React Native：BLE、背景、Opus 都靠第三方外掛，除錯多一層。
+
+### B. 協定、`.baf`、虛擬裝置
+1. **用 Kotlin 重寫成純 JVM 模組 `:core`**（不依賴 Android）：可以在 Mac 上 `gradle test`，不用開模擬器（先電腦後手機）。
+   跟 Swift／韌體用同一份位元組範例 `firmware/components/bap_proto/test/vectors.txt` 比對，三邊一致。
+2. 用 NDK 編韌體的 C（`bap_proto`、`bap_device`）：共用最多，但 JNI 讓每個型別都要轉，除錯麻煩；iOS 也沒有這樣做。
+
+### C. Opus
+1. **`MediaCodec` 的 `audio/opus`**：系統內建解碼器、API 29 起也有編碼器（虛擬裝置要編碼），不用 NDK。
+2. libopus（NDK）：每個 ABI 都要編。只有在某些手機的 MediaCodec 不行時才考慮。
+
+### D. 首次設定與配對（對應 ADR 0012 的 AccessorySetupKit）
+1. **`CompanionDeviceManager`**：系統的裝置選擇器，用 service UUID 過濾；配對後 App 只連選過的裝置，跟 iOS「只用 AccessorySetupKit」的精神一樣。
+   數字比對由系統配對對話框處理（`createBond`）。
+2. 自己掃描 + `BLUETOOTH_SCAN` 權限：要自己做清單、權限說明比較多。
+
+### E. 轉文字（對應 ADR 0016 A）
+1. **ML Kit GenAI Speech Recognition**：裝置上、免費、可以直接吃錄好的檔案（`AudioSource.fromFile` / `fromUri`）。
+   Basic 模式 API 31 起多數手機可用；Advanced 模式（Gemini）目前主要是 Pixel 10。函式庫還是 alpha。**zh-TW 是否支援未確認。**
+2. 平台 `SpeechRecognizer`（`createOnDeviceSpeechRecognizer`）：設計給麥克風即時辨識，餵檔案（`EXTRA_AUDIO_SOURCE`，API 33）文件少。
+3. OpenAI `gpt-transcribe`：要上傳、要金鑰、要錢；iOS 評估時字錯率比 Apple 低一點（ADR 0016 後續驗證）。
+
+### F. 摘要（Claude）
+1. **官方 Anthropic Java SDK（`com.anthropic:anthropic-java`，Kotlin 直接用）**：跟 iOS 用同一個模型、同一份 prompt 與 JSON schema。
+2. OkHttp 自己打 REST：iOS 這樣做是因為 Swift 沒有官方 SDK；Kotlin 有，就用 SDK。
+
+### G. 裝置上草稿（對應 ADR 0018）
+1. **ML Kit GenAI（Gemini Nano）**：Summarization API 目前只支援英、日、韓，**沒有中文**；Prompt API（alpha）可以自訂 prompt，但只有部分手機（nano-v2 以上）有。
+2. 不做：Android 沒有草稿。
+
+### H. 翻譯（對應 ADR 0019）
+1. **ML Kit Translation**：裝置上、免費、每個語言下載一次模型（約 30 MB）。中文只有一個代碼 `zh`，**輸出是繁體還是簡體待確認**；非英文之間會經過英文中轉。
+2. Claude 翻譯：要網路、花錢；ADR 0019 已經決定翻譯走裝置上。
+
+### I. 檔案
+1. **跟 iOS 完全相同**：`.baf` + `.json`、`.transcript.json`、`.summary.json`、`.summary-*.json`、`.translation.json`，欄位名稱一樣。錄音可以在兩個平台之間搬。
+2. Android 自己的格式（例如 Room 資料庫）：查詢方便，但跟 iOS、`notes-cli` 不相容。
+
+## 決定
+A1、B1、C1、D1、E1（待驗證）、F1、G1（待驗證，不支援就隱藏，跟 iOS 不支援的裝置一樣）、H1（待驗證）、I1。
+
+### 專案結構（`android/`）
+| 模組 | 內容 | 測試 |
+|---|---|---|
+| `:core` | 純 Kotlin/JVM：協定 v0.2 編解碼、`.baf` 讀寫、補傳（resend）、收包統計、`DeviceLink` 介面、`VirtualDevice`、`LoopbackLink`、Transcript / Summary / TranslatedNotes 資料格式 | Mac 上 `gradle :core:test`；golden vectors 跟 Swift、C 比對 |
+| `:app` | Compose UI（裝置／錄音／診斷／設定 分頁、詳細頁）、`BleLink`（`BluetoothGatt`）、Opus（MediaCodec）、foreground service、ML Kit、Claude | 模擬器（虛擬裝置）→ 手機 + mac-sim → 手機 + 板子 |
+
+- Package `lab.esp32bleaudio.rx`（跟 iOS bundle id 一樣）；App 名稱「耳語」；icon 沿用 ADR 0020 的電子紙波形（轉成 adaptive icon）。
+- `minSdk 31`（ML Kit GenAI 語音 Basic 模式最低版本；也涵蓋 MediaCodec Opus 編碼的 API 29 與新的藍牙權限 API 31）、`targetSdk 36`。
+- Gradle wrapper 固定版本放進版控，`local.properties`（SDK 路徑）不進版控。
+
+### BLE
+- `BleLink` 實作 `:core` 的 `DeviceLink`：連線 → `requestMtu(517)` → 訂閱 Audio / Status / File → `getInfo` → `setTime` → `getStatus`（跟 iOS 順序相同，不自動開始錄音）。
+- 所有 characteristic 要求加密（ADR 0012）：第一次讀寫遇到 Insufficient Authentication，Android 會自動配對；裝置在配對模式時手機跳系統數字比對。
+- 斷線自動重連（`autoConnect = true`）；收音訊時用 `connectedDevice` 類型的 foreground service，通知欄顯示錄音狀態。
+- 解除配對：送 `unpair` → 收到回應後移除 bond 與 companion association。
+
+### 階段（記在 `docs/plan.md` E8）
+| 階段 | 內容 | 在哪裡驗證 |
+|---|---|---|
+| **A1** | Gradle 專案骨架、`:core` 協定 v0.2 + golden vectors | Mac `gradle :core:test`、模擬器開得起來 |
+| **A2** | `VirtualDevice` + `LoopbackLink`、虛擬裝置面板、MediaCodec Opus | 模擬器：從 App 與虛擬按鍵錄音 |
+| **A3** | 錄音清單、播放、匯出 m4a、診斷頁與 log | 模擬器 |
+| **A4** | `BleLink`、CompanionDeviceManager、配對、foreground service | 手機 + mac-sim，再手機 + 板子 |
+| **A5** | 轉文字、Claude 摘要（金鑰存 Android Keystore） | 手機（先確認 zh-TW） |
+| **A6** | 裝置上草稿、翻譯 | 手機 |
+
+## 影響
+- 協定改版時多一個要跟上的實作：`vectors.txt` 變了，`:core` 測試會失敗（跟韌體一樣的保護）。
+- 模擬器沒有藍牙；Gemini Nano、ML Kit GenAI 語音在模擬器上大概不能用，A5、A6 只能在手機驗證。
+- 待驗證（A5、A6 開始前先在使用者的手機確認）：
+  - ML Kit GenAI 語音是否支援 zh-TW、辨識品質（用 `tools/asr-cer.py` 跟 iOS 比）。不支援就回到選項 E3，另外再做決定。
+  - 手機是否支援 Gemini Nano Prompt API、中文輸出品質。
+  - ML Kit `zh` 譯文是繁體還是簡體；簡體的話要不要加簡轉繁。
+- 研究來源（2026-12-10）：[ML Kit GenAI Speech Recognition](https://developers.google.com/ml-kit/genai/speech-recognition/android)、
+  [GenAI Summarization](https://developers.google.com/ml-kit/genai/summarization/android)、
+  [ML Kit Translation 支援語言](https://developers.google.com/ml-kit/language/translation/translation-language-support)、
+  [RecognizerIntent](https://developer.android.com/reference/android/speech/RecognizerIntent)。
