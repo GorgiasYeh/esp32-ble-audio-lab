@@ -421,7 +421,7 @@ Apple Translation framework 在手機上翻逐字稿、Claude 摘要、草稿：
 ### A1 專案骨架、`:core` 協定
 - [x] `android/`：Gradle（wrapper 9.9.3、AGP 9.5.3、Kotlin 2.5.0）、`:core`（純 JVM）＋ `:app`（Compose），四個分頁骨架。模擬器跑起來、可切換分頁（2026-12-10）。
 - [x] `:core` 讀得到 `vectors.txt`（`GoldenVectorsTest` 2 項過）。
-- [ ] 協定 v0.2 編解碼移植到 Kotlin，每個 golden vector 都跟 Swift／C 相同
+- [x] 協定 v0.2 編解碼移植到 Kotlin（`Command`、`DeviceMessage`、`StreamPacket`、`FileChunk`、`.baf` header、CRC32），`GoldenVectorsTest` 用跟 Swift 相同的輸入產生整份 vectors.txt 逐字比對，80 行全部相同；`ProtocolV2Test` 9 項（來回編解碼、截斷、範圍檢查）。故意改壞 listFiles 的 recording 旗標會在第 29 行失敗，確認測試有效（2026-12-10）。
 - [ ] `.baf` 讀寫、補傳、收包統計
 
 **驗收**：`./gradlew :core:test` 全部 golden vectors 通過。

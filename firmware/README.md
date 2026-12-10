@@ -28,6 +28,7 @@ firmware/host_sim/run-tests.sh
    - 已結束段的補傳
 
 協定改版後，用下面的指令重產位元組範例（產生器在 `shared/BLEAudioKit/Tests/BLEAudioKitTests/GoldenVectorTests.swift`）：
+重產後也要跑 Android 的 `cd android && ./gradlew :core:test`（Kotlin 逐字比對同一份檔案，ADR 0021）。
 ```sh
 cd shared/BLEAudioKit && UPDATE_VECTORS=1 swift test --filter GoldenVectorTests
 ```
