@@ -5,11 +5,14 @@ import Foundation
 public struct DeviceUI: Equatable {
     public enum Screen: Equatable {
         case idle(unsynced: Int)
-        case info(battery: Int, freeMinutes: Int, firmware: String, name: String)
+        /// canPlay：裝置上有錄音可試聽，資訊頁再觸控一次就播放（ADR 0010）。
+        case info(battery: Int, freeMinutes: Int, firmware: String, name: String, canPlay: Bool)
         case recording(minutes: Int, markers: Int, offline: Bool)
         /// 傳檔中（待機時）：目前這個檔案的進度（每 10% 更新）與尚未同步的段數。
         case syncing(percent: Int, unsynced: Int)
         case off(unsynced: Int, lastRecording: Date?, battery: Int)
+        /// 本機試聽（ADR 0010）：第 index / total 段（1 = 最新），下方三顆按鈕對應觸控左中右三區。
+        case playing(session: UInt32, index: Int, total: Int, paused: Bool)
     }
 
     public enum LED: Equatable {
@@ -56,8 +59,9 @@ public struct EPaperRefreshPolicy {
 
     public init(partialsBeforeFull: Int = 10) { self.partialsBeforeFull = partialsBeforeFull }
 
-    public mutating func next(forceFull: Bool) -> EPaperRefresh {
-        if forceFull || partialCount >= partialsBeforeFull {
+    /// deferFull：播放器裡連續操作時不插入 2 秒的全刷，殘影最多累積到 3 倍（與韌體 display.c 相同）。
+    public mutating func next(forceFull: Bool, deferFull: Bool = false) -> EPaperRefresh {
+        if forceFull || partialCount >= partialsBeforeFull * (deferFull ? 3 : 1) {
             partialCount = 0
             return .full
         }

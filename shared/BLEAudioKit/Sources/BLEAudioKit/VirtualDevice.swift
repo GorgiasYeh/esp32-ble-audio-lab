@@ -41,6 +41,10 @@ public final class VirtualDevice {
         /// 模擬 SD 卡可錄的總分鐘數。
         public var storageMinutes = 600
         public var firstSession: UInt32 = 1
+        /// 已同步保留（ADR 0010）：可錄分鐘數低於這個值時，從最舊的已同步段開始刪（預設 60 分鐘）。
+        public var minFreeMinutes = 60
+        /// 已同步保留段數上限（滿了先刪最舊的）。
+        public var maxKeptFiles = 200
         /// 檔案傳輸節流：每 filePumpIntervalMs 送 fileChunksPerPump 個分塊（MTU 185 時約 35 KB/s）。
         public var fileChunksPerPump = 2
         public var filePumpIntervalMs = 10
@@ -70,6 +74,23 @@ public final class VirtualDevice {
             return FileEntry(session: session, startUnix: startUnix, frames: UInt32(frames.count), size: UInt32(size),
                              crc32: crc32, markers: UInt16(markers.count), recording: fileData.isEmpty)
         }
+    }
+
+    /// 觸控分區（電子紙 x 座標三等分，ADR 0010）。
+    public enum TouchZone { case left, center, right }
+
+    /// 給宿主的試聽指令（韌體是 ops.play_start / play_pause / play_stop）。
+    public enum Playback: Equatable {
+        /// 開始播放這些 Opus frame（播放中再送 = 換段，舊的立刻停、不回報播完）。播完呼叫 `playFinished(token:)`。
+        case start(token: Int, session: UInt32, frames: [Data])
+        case pause(Bool)
+        case stop
+    }
+
+    private struct Player {
+        var session: UInt32
+        var paused = false
+        var token: Int
     }
 
     private struct Transfer {
@@ -113,6 +134,8 @@ public final class VirtualDevice {
     public var onFlash: ((DeviceUI.Flash) -> Void)?
     /// App 送了 unpair（ADR 0012）：回應已送出，傳輸層接著斷線。
     public var onUnpair: (() -> Void)?
+    /// 本機試聽（ADR 0010）：宿主解碼 Opus 後從喇叭播出。
+    public var onPlayback: ((Playback) -> Void)?
 
     // MARK: 狀態（唯讀）
 
@@ -120,6 +143,8 @@ public final class VirtualDevice {
     public private(set) var recording: Recording?
     /// 已結束、尚未被 App 刪除的段（模擬 SD 卡）。
     public private(set) var storedRecordings: [Recording] = []
+    /// App 已 deleteFile 的段：標為已同步、保留供試聽，App 看不到（ADR 0010）。依 session 遞增。
+    public private(set) var keptRecordings: [Recording] = []
     public private(set) var subscriberCount = 0
     public private(set) var timeOffset: TimeInterval?
     public private(set) var lastSource = ProtocolV2.Source.device
@@ -138,6 +163,8 @@ public final class VirtualDevice {
     public var transferring: Bool { transfer != nil }
     public var resending: Bool { resendJob != nil }
     public var connected: Bool { subscriberCount > 0 }
+    public var playing: Bool { player != nil }
+    public var playingSession: UInt32? { player?.session }
     public var sourceName: String { source.name }
 
     private let config: Config
@@ -159,6 +186,8 @@ public final class VirtualDevice {
     private var resendJob: ResendJob?
     private var bulkTimer: DispatchSourceTimer?
     private var rng: SplitMix64
+    private var player: Player?
+    private var playToken = 0
     private var faultGeneration = 0
 
     public init(config: Config = Config(), queue: DispatchQueue) {
@@ -202,15 +231,24 @@ public final class VirtualDevice {
         }
     }
 
-    /// 觸控螢幕任意處：待機 → 資訊頁；錄音中 → 標記。
-    public func touch() {
+    /// 觸控螢幕：待機 → 資訊頁；資訊頁 → 播放最近一段；錄音中 → 標記；
+    /// 播放中 → 左 = 上一段（較新）、中 = 暫停 / 繼續、右 = 下一段（較舊）。
+    public func touch(zone: TouchZone = .center) {
         guard poweredOn else { return }
-        if recording != nil {
+        if player != nil {
+            switch zone {
+            case .left: skip(older: false)
+            case .right: skip(older: true)
+            case .center: togglePause()
+            }
+        } else if recording != nil {
             if let last = lastMarkerAt,
                DispatchTime.now().uptimeNanoseconds - last.uptimeNanoseconds < UInt64(config.markerMinIntervalMs) * 1_000_000 {
                 return
             }
             addMarker(source: .device)
+        } else if showingInfo, let s = latest {
+            startPlayback(s)
         } else {
             showingInfo = true
             infoGeneration += 1
@@ -227,6 +265,7 @@ public final class VirtualDevice {
     /// 已判斷好的短按（不經按住計時）。mac-sim 的 --autostart 與測試用。
     public func shortPress() {
         if !poweredOn { powerOn(); return }
+        if player != nil { stopPlayback(reason: "PWR 退出"); return } // 退出播放器，不順便開始錄音
         guard recording == nil else { return } // 錄音中短按無作用（防誤觸）
         startRecording(source: .device)
     }
@@ -235,6 +274,7 @@ public final class VirtualDevice {
     public func longPress() {
         guard poweredOn else { return }
         onFlash?(.ack)
+        if player != nil { stopPlayback(reason: "PWR 長按退出"); return } // 退出播放器，不關機
         if recording != nil { stopRecording(source: .device, reason: .user) }
         else { powerOff() }
     }
@@ -267,6 +307,7 @@ public final class VirtualDevice {
         cancelTransfer(reason: "關閉")
         cancelResend(reason: "關閉")
         faultGeneration += 1
+        stopPlayback(reason: "結束")
         if recording != nil { stopRecording(source: .device, reason: .user) }
         stopTimer()
     }
@@ -298,6 +339,7 @@ public final class VirtualDevice {
                                                    firmware: config.firmware)))
         case .startRecording:
             guard recording == nil else { return respond(op, req, .invalidState) }
+            reclaim()
             guard freeMinutes > 0 else { return respond(op, req, .noSpace) }
             respond(op, req, .ok, .session(nextSession))
             startRecording(source: .app)
@@ -342,8 +384,8 @@ public final class VirtualDevice {
             guard let i = storedRecordings.firstIndex(where: { $0.session == session }) else { return respond(op, req, .notFound) }
             if transfer?.session == session { cancelTransfer(reason: "刪除") }
             if resendJob?.session == session { cancelResend(reason: "刪除") }
-            storedRecordings.remove(at: i)
-            onLog?("刪除 session=\(session)（App 已確認）")
+            addKept(storedRecordings.remove(at: i))
+            onLog?("刪除 session=\(session)（App 已確認；保留供試聽）")
             respond(op, req, .ok)
             sendStatusSnapshot()
             render()
@@ -377,6 +419,8 @@ public final class VirtualDevice {
     // MARK: - 錄音
 
     private func startRecording(source src: ProtocolV2.Source) {
+        stopPlayback(reason: "開始錄音") // 喇叭聲會被麥克風收進去
+        reclaim()
         let session = nextSession
         nextSession &+= 1
         let start = UInt32(clamping: Int(deviceNow?.timeIntervalSince1970 ?? 0))
@@ -402,6 +446,7 @@ public final class VirtualDevice {
         r.fileData = BAF.encode(header: RecordingFileHeader(session: r.session, startUnix: r.startUnix), frames: r.frames)
         r.crc32 = CRC32.checksum(r.fileData)
         storedRecordings.append(r)
+        reclaim()
         lastSource = src
         lastStopDate = deviceNow ?? Date()
         onLog?("停止錄音 session=\(r.session)，\(r.frames.count) frames，標記 \(r.markers.count)（來源：\(src)）")
@@ -603,9 +648,88 @@ public final class VirtualDevice {
         stopBulkTimerIfIdle()
     }
 
+    // MARK: - 本機試聽（ADR 0010）
+
+    /// 播放清單 = 未同步 + 已同步保留，依 session 由新到舊。不另存清單，每次用 session 找相鄰的一段。
+    private var playable: [Recording] {
+        (storedRecordings + keptRecordings).filter { !$0.frames.isEmpty }.sorted { $0.session > $1.session }
+    }
+
+    private var latest: Recording? { playable.first }
+
+    private func startPlayback(_ r: Recording) {
+        guard recording == nil else { return }
+        showingInfo = false
+        playToken += 1
+        player = Player(session: r.session, token: playToken)
+        onLog?("播放 session=\(r.session)（\(r.frames.count) frames）")
+        onPlayback?(.start(token: playToken, session: r.session, frames: r.frames))
+        render()
+    }
+
+    private func stopPlayback(reason: String) {
+        guard let p = player else { return }
+        player = nil
+        onPlayback?(.stop)
+        onLog?("停止播放 session=\(p.session)（\(reason)）")
+        render()
+    }
+
+    private func togglePause() {
+        guard var p = player else { return }
+        p.paused.toggle()
+        player = p
+        onPlayback?(.pause(p.paused))
+        onLog?("\(p.paused ? "暫停" : "繼續") session=\(p.session)")
+        render()
+    }
+
+    /// 換段：上一段（較新）到頂就從頭重播這段；下一段（較舊）到底就不動。暫停中換段會直接播。
+    private func skip(older: Bool) {
+        guard let cur = player?.session else { return }
+        let list = playable
+        let target = older ? list.first { $0.session < cur } : (list.last { $0.session > cur } ?? list.first { $0.session == cur })
+        guard let target else { return }
+        onLog?(older ? "下一段" : "上一段")
+        startPlayback(target)
+    }
+
+    /// 宿主播完（不是被 stop 停掉）時呼叫；token 對不上的丟掉（換段時舊段剛好也播完）。自動接下一段，最舊的播完回待機。
+    public func playFinished(token: Int) {
+        guard let p = player, p.token == token else { return }
+        onLog?("播放完畢 session=\(p.session)")
+        if let next = playable.first(where: { $0.session < p.session }) {
+            startPlayback(next)
+        } else {
+            player = nil
+            onLog?("全部播完")
+            render()
+        }
+    }
+
+    /// 加進已同步保留（保持 session 遞增）；滿了先刪最舊的。
+    private func addKept(_ r: Recording) {
+        if keptRecordings.count >= config.maxKeptFiles, let i = oldestReclaimable { dropKept(i, why: "保留段數已滿") }
+        let at = keptRecordings.firstIndex { $0.session > r.session } ?? keptRecordings.count
+        keptRecordings.insert(r, at: at)
+    }
+
+    /// 空間不夠時從最舊的已同步段開始刪（正在播的那段不刪）。
+    private func reclaim() {
+        while freeMinutes < config.minFreeMinutes, let i = oldestReclaimable { dropKept(i, why: "空間不足") }
+    }
+
+    private var oldestReclaimable: Int? { keptRecordings.firstIndex { $0.session != player?.session } }
+
+    private func dropKept(_ i: Int, why: String) {
+        let r = keptRecordings.remove(at: i)
+        onLog?("回收已同步 session=\(r.session)（\(why)）")
+    }
+
     // MARK: - 開關機
 
     private func powerOff() {
+        stopPlayback(reason: "關機")
         stopTimer()
         showingInfo = false
         poweredOn = false
@@ -682,7 +806,7 @@ public final class VirtualDevice {
     public var statusData: Data { DeviceMessage.status(snapshot).encode() }
 
     private var freeMinutes: Int {
-        let usedFrames = storedRecordings.reduce(0) { $0 + $1.frames.count } + (recording?.frames.count ?? 0)
+        let usedFrames = (storedRecordings + keptRecordings).reduce(0) { $0 + $1.frames.count } + (recording?.frames.count ?? 0)
         return max(0, config.storageMinutes - usedFrames * ProtocolV2.frameMs / 60_000)
     }
 
@@ -712,13 +836,18 @@ public final class VirtualDevice {
             screen = .recording(minutes: r.frames.count * ProtocolV2.frameMs / 60_000, markers: r.markers.count,
                                 offline: !connected)
             led = connected ? .on : .slowBlink
+        } else if let p = player {
+            let list = playable
+            screen = .playing(session: p.session, index: (list.firstIndex { $0.session == p.session } ?? 0) + 1,
+                              total: list.count, paused: p.paused)
+            led = .off
         } else if let t = transfer {
             screen = .syncing(percent: t.data.isEmpty ? 100 : min(100, t.next * 100 / t.data.count) / 10 * 10,
                               unsynced: storedRecordings.count)
             led = .syncPulse
         } else if showingInfo {
             screen = .info(battery: config.batteryPercent, freeMinutes: freeMinutes, firmware: config.firmware,
-                           name: config.name)
+                           name: config.name, canPlay: latest != nil)
             led = .off
         } else {
             screen = .idle(unsynced: storedRecordings.count)
@@ -731,7 +860,7 @@ public final class VirtualDevice {
         if sameMinute { compare.clock = ui.clock }
         guard compare != ui || forceFull else { return }
         ui = new
-        let refresh = refreshPolicy.next(forceFull: forceFull || !poweredOn)
+        let refresh = refreshPolicy.next(forceFull: forceFull || !poweredOn, deferFull: player != nil)
         onUIChange?(ui, refresh)
     }
 

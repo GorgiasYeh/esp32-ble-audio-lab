@@ -1,3 +1,4 @@
+import AVFoundation
 import BLEAudioKit
 import SwiftUI
 
@@ -21,7 +22,7 @@ final class VirtualPanelModel: ObservableObject {
     @Published var sourceKind = VirtualSourceKind.speech { didSet { if oldValue != sourceKind { onSource?(sourceKind) } } }
 
     var onPower: ((Bool) -> Void)?
-    var onTouch: (() -> Void)?
+    var onTouch: ((VirtualDevice.TouchZone) -> Void)?
     var onOutOfRange: ((Bool) -> Void)?
     var onSource: ((VirtualSourceKind) -> Void)?
 
@@ -98,7 +99,10 @@ struct VirtualDevicePanel: View {
                     .scaleEffect(1.1)
                     .frame(width: 220, height: 220)
                     .contentShape(Rectangle())
-                    .onTapGesture { model.onTouch?() }
+                    // 觸控分三區（x 三等分，與韌體 FT6336 相同）：播放器的上一段 / 暫停 / 下一段。
+                    .onTapGesture(coordinateSpace: .local) { p in
+                        model.onTouch?(p.x < 220 / 3 ? .left : p.x >= 220 * 2 / 3 ? .right : .center)
+                    }
                     .accessibilityLabel("電子紙觸控區")
                 VStack(spacing: 18) {
                     TimelineView(.periodic(from: .now, by: 0.05)) { ctx in
@@ -117,7 +121,7 @@ struct VirtualDevicePanel: View {
                 Text("局刷 \(model.refreshCount.partial)・全刷 \(model.refreshCount.full)")
             }
             .font(.caption).foregroundStyle(.secondary)
-            Text("PWR：短按開始・長按 1.5 秒停止／關機・關機時短按開機\n觸控螢幕：錄音中加標記、待機時看資訊頁")
+            Text("PWR：短按開始・長按 1.5 秒停止／關機・播放中退出\n觸控：錄音中加標記・待機看資訊頁・資訊頁再點播放")
                 .font(.caption2).foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
             Picker("音訊來源", selection: $model.sourceKind) {
@@ -211,7 +215,7 @@ private struct EPaperContent: View {
                 Text("待機").font(.system(size: 40, weight: .medium))
                 Text(unsynced > 0 ? "\(unsynced) 段未同步" : "按 PWR 開始錄音").font(.system(size: 14))
             }
-        case let .info(battery, free, fw, name):
+        case let .info(battery, free, fw, name, _):
             VStack(alignment: .leading, spacing: 6) {
                 Text(name).font(.system(size: 16, weight: .medium))
                 Text("電量 \(battery)%")
@@ -219,6 +223,26 @@ private struct EPaperContent: View {
                 Text(fw).font(.system(size: 12))
             }
             .font(.system(size: 14))
+        case let .playing(_, index, total, paused):
+            VStack(spacing: 0) {
+                Spacer(minLength: 0)
+                VStack(spacing: 6) {
+                    Text(paused ? "暫停中" : "▶ 播放中").font(.system(size: 26, weight: .medium))
+                    Text("第 \(index) / \(total) 段").font(.system(size: 22))
+                }
+                Spacer(minLength: 0)
+                Rectangle().fill(ink).frame(height: 2)
+                // 下方三顆大按鈕，對應觸控的左中右三區
+                HStack(spacing: 0) {
+                    Image(systemName: "backward.fill").frame(maxWidth: .infinity)
+                    Rectangle().fill(ink).frame(width: 2)
+                    Image(systemName: paused ? "play.fill" : "pause.fill").frame(maxWidth: .infinity)
+                    Rectangle().fill(ink).frame(width: 2)
+                    Image(systemName: "forward.fill").frame(maxWidth: .infinity)
+                }
+                .font(.system(size: 26))
+                .frame(height: 56)
+            }
         case let .recording(minutes, markers, offline):
             VStack(spacing: 4) {
                 Text("● REC").font(.system(size: 24, weight: .medium))
@@ -249,10 +273,59 @@ private struct EPaperContent: View {
     private var hint: String? {
         switch ui.screen {
         case .idle: "短按 PWR 開始"
-        case .info: "10 秒後返回"
+        case let .info(_, _, _, _, canPlay): canPlay ? "觸控播放錄音" : "10 秒後返回"
+        case .playing: nil
         case .recording: "長按 PWR 停止"
         case .syncing: "可照常按 PWR 錄音"
         case .off: nil
+        }
+    }
+}
+
+// MARK: - 虛擬喇叭（ADR 0010 本機試聽）
+
+/// 虛擬裝置的喇叭：收到 `.start` 就把 Opus frame 解碼成 PCM 播出（韌體是 audio task 解碼後寫到 ES8311）。
+/// 只有「自己播完」才回報 `onFinished(token)`；被 stop / 換段停掉的不回報。
+@MainActor
+final class VirtualSpeaker: NSObject, AVAudioPlayerDelegate {
+    var onFinished: ((Int) -> Void)?
+    private var player: AVAudioPlayer?
+    private var token = 0
+
+    func handle(_ cmd: VirtualDevice.Playback) {
+        switch cmd {
+        case let .start(token, session, frames):
+            stop()
+            self.token = token
+            Task.detached(priority: .userInitiated) {
+                let pcm = (try? OpusDecoder())?.decodeAll(frames) ?? []
+                let url = FileManager.default.temporaryDirectory.appendingPathComponent("virtual-speaker-\(session).wav")
+                try? AudioExport.writeWAV(pcm, to: url)
+                await MainActor.run {
+                    guard self.token == token, let p = try? AVAudioPlayer(contentsOf: url) else { return }
+                    p.delegate = self
+                    p.play()
+                    self.player = p
+                }
+            }
+        case let .pause(paused):
+            if paused { player?.pause() } else { player?.play() }
+        case .stop:
+            stop()
+        }
+    }
+
+    private func stop() {
+        token += 1 // 還在解碼的那段作廢
+        player?.stop()
+        player = nil
+    }
+
+    nonisolated func audioPlayerDidFinishPlaying(_ p: AVAudioPlayer, successfully flag: Bool) {
+        Task { @MainActor in
+            guard p === self.player else { return }
+            self.player = nil
+            self.onFinished?(self.token)
         }
     }
 }

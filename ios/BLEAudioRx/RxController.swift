@@ -68,6 +68,8 @@ final class RxController: NSObject, ObservableObject, @unchecked Sendable {
     @Published private(set) var snapshot = RxSnapshot()
     /// 虛擬裝置的電子紙 / LED / 按鍵（只有虛擬裝置時有內容）。
     let panel: VirtualPanelModel
+    /// 虛擬裝置的喇叭（本機試聽，ADR 0010）。
+    private let virtualSpeaker: VirtualSpeaker
     let store: RecordingStore
     /// 逐字稿與摘要（ADR 0016）。
     let notes: NotesStore
@@ -140,6 +142,7 @@ final class RxController: NSObject, ObservableObject, @unchecked Sendable {
         store = RecordingStore()
         notes = NotesStore()
         panel = VirtualPanelModel()
+        virtualSpeaker = VirtualSpeaker()
         panel.sourceKind = VirtualSourceKind(rawValue: UserDefaults.standard.string(forKey: Self.sourceKey) ?? "") ?? .speech
         initialSource = panel.sourceKind
         super.init()
@@ -201,11 +204,14 @@ final class RxController: NSObject, ObservableObject, @unchecked Sendable {
         }
         d.onFlash = { f in DispatchQueue.main.async { MainActor.assumeIsolated { panel.flash(f) } } }
         d.onLog = { [weak self] msg in self?.logEvent("device_log", detail: msg) }
+        let speaker = virtualSpeaker
+        d.onPlayback = { cmd in DispatchQueue.main.async { MainActor.assumeIsolated { speaker.handle(cmd) } } }
         let ui = d.ui
         DispatchQueue.main.async { [weak self] in MainActor.assumeIsolated {
             panel.receive(ui, .full)
             panel.onPower = { pressed in q.async { d.setPowerButton(pressed: pressed) } }
-            panel.onTouch = { q.async { d.touch() } }
+            panel.onTouch = { zone in q.async { d.touch(zone: zone) } }
+            speaker.onFinished = { token in q.async { d.playFinished(token: token) } }
             panel.onOutOfRange = { out in l.setOutOfRange(out) }
             panel.onSource = { [weak self] kind in
                 UserDefaults.standard.set(kind.rawValue, forKey: Self.sourceKey)

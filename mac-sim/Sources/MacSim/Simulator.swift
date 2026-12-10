@@ -241,11 +241,14 @@ final class Simulator: NSObject, CBPeripheralManagerDelegate, VirtualDeviceTrans
         let screen: String
         switch ui.screen {
         case let .idle(unsynced): screen = unsynced > 0 ? "待機・\(unsynced) 段未同步" : "待機"
-        case let .info(battery, free, fw, name): screen = "資訊 \(name) \(fw)・電量 \(battery)%・可錄 \(free / 60)h\(free % 60)m"
+        case let .info(battery, free, fw, name, canPlay):
+            screen = "資訊 \(name) \(fw)・電量 \(battery)%・可錄 \(free / 60)h\(free % 60)m" + (canPlay ? "・再觸控播放" : "")
         case let .recording(minutes, markers, offline):
             screen = "● 錄音中 \(minutes) 分・標記 \(markers)\(offline ? "・離線（照錄）" : "")"
         case let .syncing(percent, unsynced): screen = "同步中 \(percent)%・剩 \(unsynced) 段"
         case let .off(unsynced, _, _): screen = "關機" + (unsynced > 0 ? "・\(unsynced) 段未同步" : "")
+        case let .playing(session, index, total, paused):
+            screen = "\(paused ? "暫停中" : "▶ 播放中") session=\(session)・第 \(index) / \(total) 段"
         }
         let led: String
         switch ui.led {
