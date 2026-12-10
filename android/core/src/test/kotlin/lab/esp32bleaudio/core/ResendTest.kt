@@ -4,9 +4,6 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
 
-/** 每個 frame 內容不同，方便看出放錯位置（對應 Swift `FakeEncoder.payload`）。 */
-private fun frame(i: Int) = Bytes(ByteArray(60) { (i + it).toByte() })
-
 /** 對應 Swift `FrameAssemblerTests`。 */
 class FrameAssemblerTest {
     @Test fun insertGapRecoverDuplicate() {

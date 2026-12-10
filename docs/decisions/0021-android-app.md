@@ -34,6 +34,8 @@ iOS 版「耳語」（`ios/`，約 7,500 行 Swift，含 `shared/BLEAudioKit`）
 1. **`MediaCodec` 的 `audio/opus`**：系統內建解碼器、API 29 起也有編碼器（虛擬裝置要編碼），不用 NDK。
 2. libopus（NDK）：每個 ABI 都要編。只有在某些手機的 MediaCodec 不行時才考慮。
 
+   A2 實作（2026-12-10）：模擬器（Android 16）有 `c2.android.opus.encoder` / `decoder`，送收的是原始 Opus 封包，跟韌體、iOS 相同。解碼器只吃 OpusHead（csd-0），輸出固定 48 kHz，App 每 3 個樣本平均降回 16 kHz。編碼器偶爾一個 tick 沒輸出、下個 tick 出兩個，虛擬裝置把兩個 frame 放進同一包（協定本來就允許）。使用者手機上的編解碼器另外在 A4 確認。
+
 ### D. 首次設定與配對（對應 ADR 0012 的 AccessorySetupKit）
 1. **`CompanionDeviceManager`**：系統的裝置選擇器，用 service UUID 過濾；配對後 App 只連選過的裝置，跟 iOS「只用 AccessorySetupKit」的精神一樣。
    數字比對由系統配對對話框處理（`createBond`）。

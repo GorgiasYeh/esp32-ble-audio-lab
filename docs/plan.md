@@ -428,8 +428,11 @@ Apple Translation framework 在手機上翻逐字稿、Claude 摘要、草稿：
 **結果**：2026-12-10 通過。`:core` 23 項測試全過，vectors.txt 80 行跟 Swift 逐字相同。
 
 ### A2 虛擬裝置、Opus
-- [ ] `VirtualDevice` + `LoopbackLink`、虛擬裝置面板（電子紙、PWR、觸控、LED）
-- [ ] MediaCodec Opus 編碼（虛擬裝置）與解碼（播放）
+- [x] `VirtualDevice` + `LoopbackLink`、虛擬裝置面板（電子紙、PWR、觸控、LED）。Swift 的 `DispatchQueue` 換成 `Scheduler`：正式用單一執行緒，測試用虛擬時間（`ManualScheduler`），按住 / 逾時 / 20 ms 計時器的測試不用 sleep。Swift 測試逐項移植（VirtualDevice 15、補傳與故障注入 7、本機試聽 10、LoopbackLink 7，含 4 項 Swift 沒有的），`:core` 共 62 項。故意改壞換段方向、播放器延後全刷、MTU 截斷、補傳打包都會失敗（2026-12-10）。
+- [x] MediaCodec Opus 編碼（虛擬裝置）與解碼（播放）：模擬器有 `c2.android.opus.encoder` / `decoder`。解碼器輸出 48 kHz，每 3 個樣本平均降回 16 kHz。儀器測試 3 項（來回編解碼後合成訊號每秒的頻率誤差 < 5 Hz、空 frame = 靜音、經過 `.baf`）。
+
+**驗收**：模擬器上從 App 與虛擬按鍵錄音。
+**結果**：2026-12-10 通過。模擬器上：App 開始 / 標記 / 停止、PWR 短按開始與長按 1.5 秒停止、觸控電子紙加標記、超出範圍時離線照錄（LED 慢閃、畫面「離線・存在本機」）、回到範圍自動重連（缺口 149 frame ≈ 3 秒，補傳在 App 端還沒接上）。語音範例直接用 iOS 的 `demo-zh.wav`（Gradle assets 指過去，不複製）。
 
 ### A3 錄音清單、播放、診斷
 - [ ] 清單、播放、匯出 m4a、刪除；診斷頁收包統計與 log

@@ -23,7 +23,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
 
-/** 分頁跟 iOS 一樣：裝置、錄音、診斷、設定（ADR 0021）。A1 只有骨架。 */
+/** 分頁跟 iOS 一樣：裝置、錄音、診斷、設定（ADR 0021）。A2：裝置分頁接上虛擬裝置。 */
 enum class Tab(val title: String, val icon: Int) {
     Device("裝置", android.R.drawable.stat_sys_data_bluetooth),
     Recordings("錄音", android.R.drawable.ic_btn_speak_now),
@@ -36,12 +36,13 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         Log.i("ErhYu", "started")
         enableEdgeToEdge()
-        setContent { MaterialTheme { App() } }
+        val rx = (application as ErhYuApp).rx
+        setContent { MaterialTheme { App(rx) } }
     }
 }
 
 @Composable
-fun App() {
+fun App(rx: RxController) {
     var tab by rememberSaveable { mutableStateOf(Tab.Device) }
     Scaffold(
         bottomBar = {
@@ -58,7 +59,10 @@ fun App() {
         },
     ) { padding ->
         Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
-            Text("${tab.title}（A1 骨架）", style = MaterialTheme.typography.titleMedium)
+            when (tab) {
+                Tab.Device -> DeviceScreen(rx)
+                else -> Text("${tab.title}（之後的階段）", style = MaterialTheme.typography.titleMedium)
+            }
         }
     }
 }
