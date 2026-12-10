@@ -60,11 +60,3 @@ data class RecordingFileHeader(
     }
 }
 
-object Baf {
-    /** header + frames；超過 255 bytes 的 frame 截斷（跟 Swift `BAF.encode` 相同）。 */
-    fun encode(header: RecordingFileHeader, frames: List<Bytes>): Bytes {
-        val w = ByteWriter().bytes(header.encode())
-        for (f in frames) { val p = f.prefix(255); w.u8(p.size).bytes(p) }
-        return w.build()
-    }
-}

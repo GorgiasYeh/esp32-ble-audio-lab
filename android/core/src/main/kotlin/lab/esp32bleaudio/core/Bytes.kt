@@ -62,6 +62,7 @@ class ByteReader(private val b: Bytes) {
     }
     fun bytes(n: Int): Bytes { need(n); return Bytes(b.raw().copyOfRange(i, i + n)).also { i += n } }
     fun rest(): Bytes = bytes(b.size - i)
+    val remaining: Int get() = b.size - i
 
     companion object {
         /** 讀到一半不夠長就回傳 null（Swift 版的 `guard let ... else { return nil }`）。 */

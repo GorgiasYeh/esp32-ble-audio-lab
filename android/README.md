@@ -1,6 +1,6 @@
 # android — 耳語（Android 版）
 
-Kotlin + Jetpack Compose，功能目標跟 `ios/` 一樣（ADR 0021）。目前在 A1：協定 v0.2 已移植。
+Kotlin + Jetpack Compose，功能目標跟 `ios/` 一樣（ADR 0021）。A1 完成，下一步 A2（虛擬裝置）。
 
 ## 環境（brew 安裝）
 ```sh
@@ -21,7 +21,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 ## 模組
 | 模組 | 內容 |
 |---|---|
-| `core/` | 純 Kotlin/JVM：協定 v0.2 編解碼（完成）；`.baf`、補傳、虛擬裝置（移植中）。`GoldenVectorsTest` 跟 `firmware/components/bap_proto/test/vectors.txt` 逐字比對 |
+| `core/` | 純 Kotlin/JVM：協定 v0.2 編解碼、`.baf` 讀寫、補傳、收包統計（A1 完成）；虛擬裝置（A2）。`GoldenVectorsTest` 跟 `firmware/components/bap_proto/test/vectors.txt` 逐字比對 |
 | `app/` | Compose UI（裝置／錄音／診斷／設定）；之後加 BLE、Opus（MediaCodec）、ML Kit、Claude |
 
 ## 版本
