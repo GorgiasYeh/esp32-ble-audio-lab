@@ -15,15 +15,17 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 
-/** 分頁跟 iOS 一樣：裝置、錄音、診斷、設定（ADR 0021）。A2：裝置分頁接上虛擬裝置。 */
+/** 分頁跟 iOS 一樣：裝置、錄音、診斷、設定（ADR 0021）。設定分頁在 A5 加。 */
 enum class Tab(val title: String, val icon: Int) {
     Device("裝置", android.R.drawable.stat_sys_data_bluetooth),
     Recordings("錄音", android.R.drawable.ic_btn_speak_now),
@@ -44,6 +46,8 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun App(rx: RxController) {
     var tab by rememberSaveable { mutableStateOf(Tab.Device) }
+    val view = LocalView.current
+    LaunchedEffect(rx.keepScreenOn) { view.keepScreenOn = rx.keepScreenOn }
     Scaffold(
         bottomBar = {
             NavigationBar {
@@ -61,7 +65,9 @@ fun App(rx: RxController) {
         Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
             when (tab) {
                 Tab.Device -> DeviceScreen(rx)
-                else -> Text("${tab.title}（之後的階段）", style = MaterialTheme.typography.titleMedium)
+                Tab.Recordings -> RecordingsScreen(rx.store, rx.snapshot.liveFile?.id)
+                Tab.Diagnostics -> DiagnosticsScreen(rx)
+                Tab.Settings -> Text("設定（A5 加入 Claude 金鑰等）", style = MaterialTheme.typography.titleMedium)
             }
         }
     }

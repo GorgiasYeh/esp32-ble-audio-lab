@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 只開放匯出的 m4a 與 log，錄音正本不在裡面 -->
+<paths>
+    <cache-path name="share" path="share/" />
+    <files-path name="logs" path="logs/" />
+</paths>

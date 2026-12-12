@@ -6,6 +6,7 @@ import android.media.MediaCodec
 import android.media.MediaFormat
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.nio.ShortBuffer
 import lab.esp32bleaudio.core.AudioFormat
 import lab.esp32bleaudio.core.Bytes
 import lab.esp32bleaudio.core.FrameEncoder
@@ -66,86 +67,106 @@ class OpusEncoder(bitrate: Int = 24_000) : FrameEncoder {
 }
 
 /**
- * 解碼原始 Opus 封包成 16 kHz Float PCM。空的 frame（`.baf` 裡 len = 0，代表遺失）回傳 20 ms 靜音。
+ * 把原始 Opus 封包依序解碼成 16 kHz 16-bit PCM，邊解邊交出去（一小時的錄音整段放記憶體會超過 heap 上限）。
+ * 位置以 frame 編號（輸出的時間戳）對齊：空的 frame（`.baf` 裡 len = 0，代表遺失）補 20 ms 靜音。
  * Android 的軟體解碼器輸出 48 kHz，這裡每 3 個樣本取平均降回 16 kHz（平均也順便當低通）。
  */
-class OpusDecoder : AutoCloseable {
-    private val codec = MediaCodec.createDecoderByType(MIME).apply {
-        configure(
-            MediaFormat.createAudioFormat(MIME, AudioFormat.SAMPLE_RATE, 1).apply {
-                setByteBuffer("csd-0", opusHead())
-                setByteBuffer("csd-1", longLE(0)) // codec delay（ns）：不跳過開頭，frame 對齊 seq
-                setByteBuffer("csd-2", longLE(0)) // seek pre-roll（ns）
-            },
-            null, null, 0,
-        )
-        start()
-    }
-    private val info = MediaCodec.BufferInfo()
-    private var outRate = AudioFormat.SAMPLE_RATE
-    private var ptsUs = 0L
+object OpusDecoder {
+    private const val FRAME_US = 20_000L
+    private const val N = AudioFormat.SAMPLES_PER_FRAME
+    /** 從中間開始時先多解這幾個 frame 讓解碼器進入狀況，不輸出。 */
+    private const val WARM_UP = 4
 
-    fun decode(frame: Bytes): FloatArray {
-        if (frame.size == 0) return FloatArray(AudioFormat.SAMPLES_PER_FRAME)
-        val i = codec.dequeueInputBuffer(TIMEOUT_US)
-        if (i < 0) return FloatArray(AudioFormat.SAMPLES_PER_FRAME)
-        codec.getInputBuffer(i)!!.apply { clear(); put(frame.toByteArray()) }
-        codec.queueInputBuffer(i, 0, frame.size, ptsUs, 0)
-        ptsUs += 20_000
-        val pcm = ArrayList<Short>(AudioFormat.SAMPLES_PER_FRAME * 3)
-        var timeout = TIMEOUT_US
+    /** 從第 [from] 個 frame 解到最後。[sink] 回傳 false 就中止。會擋住呼叫的執行緒。 */
+    fun decode(frames: List<Bytes>, from: Int = 0, sink: (ShortArray) -> Boolean) {
+        val codec = MediaCodec.createDecoderByType(MIME)
+        try {
+            codec.configure(
+                MediaFormat.createAudioFormat(MIME, AudioFormat.SAMPLE_RATE, 1).apply {
+                    setByteBuffer("csd-0", opusHead())
+                    setByteBuffer("csd-1", longLE(0)) // codec delay（ns）：不跳過開頭，frame 對齊 seq
+                    setByteBuffer("csd-2", longLE(0)) // seek pre-roll（ns）
+                },
+                null, null, 0,
+            )
+            codec.start()
+            run(codec, frames, from.coerceIn(0, frames.size), sink)
+        } finally {
+            runCatching { codec.stop() }
+            codec.release()
+        }
+    }
+
+    private fun run(codec: MediaCodec, frames: List<Bytes>, from: Int, sink: (ShortArray) -> Boolean) {
+        val info = MediaCodec.BufferInfo()
+        var next = maxOf(0, from - WARM_UP)
+        var position = from.toLong() * N // 已交出的樣本位置
+        var rate = 48_000
+        var inputDone = false
+        var idle = 0
+
+        /** 把 [start, start + pcm.size) 交出去：前面有洞補靜音，已交過的部分略過。 */
+        fun emit(start: Long, pcm: ShortArray): Boolean {
+            while (position < start) {
+                val gap = ShortArray(minOf(start - position, 16_000L).toInt())
+                position += gap.size
+                if (!sink(gap)) return false
+            }
+            val skip = (position - start).toInt()
+            if (skip >= pcm.size) return true
+            position = start + pcm.size
+            return sink(if (skip == 0) pcm else pcm.copyOfRange(skip, pcm.size))
+        }
+
         while (true) {
-            val o = codec.dequeueOutputBuffer(info, timeout)
+            if (!inputDone) {
+                while (next < frames.size && frames[next].size == 0) next++
+                val i = codec.dequeueInputBuffer(0)
+                if (i >= 0) {
+                    if (next < frames.size) {
+                        val f = frames[next]
+                        codec.getInputBuffer(i)!!.apply { clear(); put(f.toByteArray()) }
+                        codec.queueInputBuffer(i, 0, f.size, next * FRAME_US, 0)
+                        next++
+                    } else {
+                        codec.queueInputBuffer(i, 0, 0, next * FRAME_US, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                        inputDone = true
+                    }
+                }
+            }
+            val o = codec.dequeueOutputBuffer(info, TIMEOUT_US)
             if (o == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                outRate = codec.outputFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                rate = codec.outputFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
                 continue
             }
-            if (o < 0) break
-            timeout = 0
+            if (o < 0) {
+                check(++idle < 500) { "Opus 解碼器沒有回應" } // 約 5 秒
+                continue
+            }
+            idle = 0
             val b = codec.getOutputBuffer(o)!!.order(ByteOrder.LITTLE_ENDIAN)
             b.position(info.offset); b.limit(info.offset + info.size)
-            val s = b.asShortBuffer()
-            while (s.hasRemaining()) pcm += s.get()
+            val pcm = downsample(b.asShortBuffer(), rate / AudioFormat.SAMPLE_RATE)
             codec.releaseOutputBuffer(o, false)
+            val frame = (info.presentationTimeUs + FRAME_US / 2) / FRAME_US
+            if (pcm.isNotEmpty() && !emit(frame * N, pcm)) return
+            if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) break
         }
-        return resample(pcm)
+        emit(frames.size.toLong() * N, ShortArray(0)) // 結尾缺的 frame
     }
 
-    /** 解碼整段（`.baf` 的 frames）。 */
-    fun decodeAll(frames: List<Bytes>): FloatArray {
-        val out = FloatArray(frames.size * AudioFormat.SAMPLES_PER_FRAME)
-        var n = 0
-        for (f in frames) {
-            val pcm = decode(f)
-            val k = minOf(pcm.size, out.size - n)
-            pcm.copyInto(out, n, 0, k)
-            n += k
-        }
-        return if (n == out.size) out else out.copyOf(n)
+    private fun downsample(s: ShortBuffer, factor: Int): ShortArray = ShortArray(s.remaining() / factor) { j ->
+        var sum = 0
+        for (k in 0 until factor) sum += s.get(s.position() + j * factor + k)
+        (sum / factor).toShort()
     }
 
-    private fun resample(pcm: List<Short>): FloatArray {
-        val factor = maxOf(1, outRate / AudioFormat.SAMPLE_RATE)
-        return FloatArray(pcm.size / factor) { j ->
-            var sum = 0
-            for (k in 0 until factor) sum += pcm[j * factor + k]
-            sum / factor / 32768f
-        }
+    /** RFC 7845 OpusHead：單聲道、pre-skip 0、原始取樣率 16 kHz。 */
+    private fun opusHead(): ByteBuffer = ByteBuffer.allocate(19).order(ByteOrder.LITTLE_ENDIAN).apply {
+        put("OpusHead".toByteArray()); put(1); put(1)
+        putShort(0); putInt(AudioFormat.SAMPLE_RATE); putShort(0); put(0)
+        flip()
     }
 
-    override fun close() {
-        runCatching { codec.stop() }
-        codec.release()
-    }
-
-    private companion object {
-        /** RFC 7845 OpusHead：單聲道、pre-skip 0、原始取樣率 16 kHz。 */
-        fun opusHead(): ByteBuffer = ByteBuffer.allocate(19).order(ByteOrder.LITTLE_ENDIAN).apply {
-            put("OpusHead".toByteArray()); put(1); put(1)
-            putShort(0); putInt(AudioFormat.SAMPLE_RATE); putShort(0); put(0)
-            flip()
-        }
-
-        fun longLE(v: Long): ByteBuffer = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).apply { putLong(v); flip() }
-    }
+    private fun longLE(v: Long): ByteBuffer = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).apply { putLong(v); flip() }
 }

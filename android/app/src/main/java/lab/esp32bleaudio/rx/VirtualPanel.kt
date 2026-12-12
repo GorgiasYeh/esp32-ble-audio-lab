@@ -315,7 +315,7 @@ private fun Main(screen: DeviceUI.Screen) {
             Row(Modifier.fillMaxWidth().height(52.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { T("⏮", 24) }
                 Rule(vertical = true)
-                Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { T(if (screen.paused) "▶" else "⏸", 24) }
+                Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { T(if (screen.paused) "▶" else "❚❚", 24) } // ⏸ 在 Android 會變成彩色 emoji
                 Rule(vertical = true)
                 Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { T("⏭", 24) }
             }

@@ -82,6 +82,13 @@ A1、B1、C1、D1、E1（待驗證）、F1、G1（待驗證，不支援就隱藏
 - 斷線自動重連（`autoConnect = true`）；收音訊時用 `connectedDevice` 類型的 foreground service，通知欄顯示錄音狀態。
 - 解除配對：送 `unpair` → 收到回應後移除 bond 與 companion association。
 
+### A3 實作補充（2026-12-12）
+- **接收邏輯放 `:core`（`RxEngine`）**：iOS 的 `RxController` 把它跟畫面放在一起，只能在模擬器上測。Android 版拆開後，可以用虛擬時間跑「掉包 + 斷線 → 補傳 → 同步」的端到端測試，一分鐘的錄音幾毫秒跑完。
+- **`kotlinx-serialization-json`**：讀寫中繼資料。`receivedAt` 跟 Swift `Date` 一樣是 2001-01-01 起算的秒數。
+- **解碼、播放、匯出都用串流**：一小時的 16 kHz PCM 約 115 MB（16-bit），整段放記憶體可能超過 App 的 heap 上限。位置以輸出時間戳對齊 frame 編號，遺失的 frame 補靜音。
+- **`allowBackup="false"`**：錄音與逐字稿不自動備份到雲端。代價是換手機或重裝時不會跟著還原，要自己匯出。
+- **分享用 FileProvider**：只開放匯出的 m4a（快取）與 log 資料夾；`.baf` 正本不開放。
+
 ### 階段（記在 `docs/plan.md` E8）
 | 階段 | 內容 | 在哪裡驗證 |
 |---|---|---|

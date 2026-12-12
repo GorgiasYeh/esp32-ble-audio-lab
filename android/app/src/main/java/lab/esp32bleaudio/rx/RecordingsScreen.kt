@@ -1,0 +1,148 @@
+// 「錄音」分頁：清單、播放、匯出 m4a、刪除。對應 iOS RecordingsView.swift（逐字稿與摘要在 A5）。
+package lab.esp32bleaudio.rx
+
+import android.text.format.Formatter
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Card
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.unit.dp
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlinx.coroutines.delay
+import lab.esp32bleaudio.core.ProtocolV2
+import lab.esp32bleaudio.core.RecordingMeta
+
+@Composable
+fun RecordingsScreen(store: RecordingStore, liveId: String?) {
+    var deleting by remember { mutableStateOf<RecordingMeta?>(null) }
+    LaunchedEffect(liveId) { store.reload() }
+
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        item { Text("錄音", style = MaterialTheme.typography.titleLarge) }
+        if (store.items.isEmpty()) item { Note("還沒有錄音。到「裝置」分頁按 PWR 或「開始錄音」。") }
+        items(store.items, key = { it.id }) { m ->
+            // 接收中的那段還在寫，不能刪
+            RecordingRow(store, m, live = m.id == liveId, onDelete = { deleting = m })
+        }
+    }
+
+    deleting?.let { m ->
+        AlertDialog(
+            onDismissRequest = { deleting = null },
+            title = { Text("刪除這段錄音？") },
+            text = { Text("${dateText(m)}，${minSec(m.durationMs)}。刪除後無法復原。") },
+            confirmButton = {
+                TextButton(onClick = { store.delete(m); deleting = null }) { Text("刪除", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { deleting = null }) { Text("取消") } },
+        )
+    }
+    store.error?.let { e ->
+        AlertDialog(
+            onDismissRequest = { store.error = null },
+            title = { Text("錯誤") }, text = { Text(e) },
+            confirmButton = { TextButton(onClick = { store.error = null }) { Text("好") } },
+        )
+    }
+}
+
+private fun dateText(m: RecordingMeta) = SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.TAIWAN).format(Date(m.startMs))
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun RecordingRow(store: RecordingStore, m: RecordingMeta, live: Boolean, onDelete: () -> Unit) {
+    val current = store.playingId == m.id
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                val playing = current && !store.paused
+                FilledIconButton(onClick = { store.togglePlay(m) }, enabled = !live) {
+                    Icon(
+                        painterResource(if (playing) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play),
+                        contentDescription = if (playing) "暫停" else "播放",
+                    )
+                }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(dateText(m), style = MaterialTheme.typography.titleMedium)
+                    Note("第 ${m.session} 段・${minSec(m.durationMs)}・${Formatter.formatShortFileSize(LocalContext.current, m.size)}")
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (live) Tag("● 接收中", MaterialTheme.colorScheme.error)
+                        if (m.syncedFromDevice == true) Tag("✓ 已同步", Color(0xFF2E7D32))
+                        if (m.lostFrames > 0) Tag("缺 ${m.lostFrames} frame", Color(0xFFB45309))
+                        if (!m.complete && !live) Tag("未完整", Color(0xFFB45309))
+                        if (m.markers.isNotEmpty()) {
+                            Tag("標記 " + m.markers.joinToString("、") { minSec(it * ProtocolV2.FRAME_MS) }, MaterialTheme.colorScheme.primary)
+                        }
+                    }
+                }
+                if (store.exportingId == m.id) {
+                    Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(Modifier.size(24.dp)) }
+                } else {
+                    IconButton(onClick = { store.shareM4a(m) }, enabled = !live && store.exportingId == null) {
+                        Icon(painterResource(android.R.drawable.ic_menu_share), contentDescription = "分享 m4a")
+                    }
+                }
+                IconButton(onClick = onDelete, enabled = !live) {
+                    Icon(painterResource(android.R.drawable.ic_menu_delete), contentDescription = "刪除")
+                }
+            }
+            if (current) Progress(store, m)
+        }
+    }
+}
+
+@Composable
+private fun Progress(store: RecordingStore, m: RecordingMeta) {
+    var position by remember(m.id) { mutableLongStateOf(store.positionMs) }
+    var dragging by remember(m.id) { mutableStateOf<Float?>(null) }
+    LaunchedEffect(m.id) {
+        while (true) { position = store.positionMs; delay(100) }
+    }
+    val total = m.durationMs.coerceAtLeast(1)
+    val shown = dragging?.toLong() ?: position.coerceAtMost(total)
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(minSec(shown), style = MaterialTheme.typography.bodySmall)
+        Slider(
+            value = shown.toFloat(), valueRange = 0f..total.toFloat(), modifier = Modifier.weight(1f),
+            onValueChange = { dragging = it },
+            onValueChangeFinished = { dragging?.let { store.play(m, it.toLong()) }; dragging = null },
+        )
+        Text(minSec(total), style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+@Composable
+private fun Tag(text: String, color: Color) = Text(text, style = MaterialTheme.typography.labelMedium, color = color)
