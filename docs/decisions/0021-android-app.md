@@ -105,6 +105,12 @@ A1、B1、C1、D1、E1（待驗證）、F1、G1（待驗證，不支援就隱藏
 - **金鑰**：Keystore 裡的 AES-GCM 金鑰加密後存 SharedPreferences。
 - 明文連線只在 debug 版、只對 `127.0.0.1` 開放（給測試的假伺服器用）。
 
+### A6 實作補充（2026-12-13，翻譯部分）
+- **ML Kit 的中文輸出是簡體**（輸入繁體沒問題）：目標是繁體中文時，用 Android 內建的 ICU（`Simplified-Traditional`）轉字，再用 `TaiwanWording` 換掉沒有歧義的詞（軟件 → 軟體）。不加轉換套件。
+- ML Kit 沒有網路時下載會一直等，所以下載前先檢查網路，並設 5 分鐘逾時。
+- 只包 arm64 的函式庫，APK 少約 46 MB（debug 版約 116 MB）。
+- **隱私**：文字不離開手機，但 ML Kit 會把裝置資訊與使用統計傳給 Google（[說明](https://developers.google.com/ml-kit/android-data-disclosure)），設定頁有寫。
+
 ### 階段（記在 `docs/plan.md` E8）
 | 階段 | 內容 | 在哪裡驗證 |
 |---|---|---|
@@ -117,11 +123,11 @@ A1、B1、C1、D1、E1（待驗證）、F1、G1（待驗證，不支援就隱藏
 
 ## 影響
 - 協定改版時多一個要跟上的實作：`vectors.txt` 變了，`:core` 測試會失敗（跟韌體一樣的保護）。
-- 模擬器連不到真的藍牙裝置；Gemini Nano、ML Kit GenAI 語音在模擬器上大概不能用，A5、A6 只能在手機驗證。
+- 模擬器連不到真的藍牙裝置；Gemini Nano、ML Kit GenAI 語音在模擬器上大概不能用，只能在手機驗證（ML Kit 翻譯可以在模擬器跑，A6 確認）。
 - 待驗證（A5、A6 開始前先在使用者的手機確認）：
   - ML Kit GenAI 語音是否支援 zh-TW、辨識品質（用 `tools/asr-cer.py` 跟 iOS 比）。不支援就回到選項 E3，另外再做決定。
   - 手機是否支援 Gemini Nano Prompt API、中文輸出品質。
-  - ML Kit `zh` 譯文是繁體還是簡體；簡體的話要不要加簡轉繁。
+  - ~~ML Kit `zh` 譯文是繁體還是簡體~~：簡體，已加簡轉繁（A6 補充）。
 - 研究來源（2026-12-10）：[ML Kit GenAI Speech Recognition](https://developers.google.com/ml-kit/genai/speech-recognition/android)、
   [GenAI Summarization](https://developers.google.com/ml-kit/genai/summarization/android)、
   [ML Kit Translation 支援語言](https://developers.google.com/ml-kit/language/translation/translation-language-support)、

@@ -47,7 +47,8 @@ data class Transcript(
     /** 逐字稿與標記排在同一條時間軸上（摘要的輸入、畫面都用這個）。 */
     sealed interface Line {
         val time: Double
-        data class Sentence(val segment: Segment) : Line { override val time get() = segment.start }
+        /** [index] = 在 `segments` 裡的位置（對應譯文）。 */
+        data class Sentence(val index: Int, val segment: Segment) : Line { override val time get() = segment.start }
         /** 第幾個標記（從 1 起算）。 */
         data class Mark(val index: Int, override val time: Double) : Line
     }
@@ -56,9 +57,9 @@ data class Transcript(
     fun lines(markerFrames: List<Long>): List<Line> {
         val marks = ArrayDeque(markerFrames.sorted().mapIndexed { i, f -> Line.Mark(i + 1, f * ProtocolV2.FRAME_MS / 1000.0) })
         val out = ArrayList<Line>()
-        for (s in segments) {
+        segments.forEachIndexed { i, s ->
             while (marks.isNotEmpty() && marks.first().time <= s.start) out += marks.removeFirst()
-            out += Line.Sentence(s)
+            out += Line.Sentence(i, s)
         }
         return out + marks
     }
@@ -104,27 +105,33 @@ data class Summary(
     data class Content(
         val title: String, val overview: String, val sections: List<Section>,
         val todos: List<String>, val decisions: List<String>,
-    )
+    ) {
+        fun markdown(heading: String = title): String = buildString {
+            append("# $heading\n\n$overview\n")
+            for (s in sections) { append("\n## ${s.heading}\n"); s.points.forEach { append("- $it\n") } }
+            if (decisions.isNotEmpty()) { append("\n## 決議\n"); decisions.forEach { append("- $it\n") } }
+            if (todos.isNotEmpty()) { append("\n## 待辦\n"); todos.forEach { append("- [ ] $it\n") } }
+        }
+    }
 
     fun isStale(t: Transcript): Boolean = transcriptCreatedAt != t.createdAt
 
     /** 分享用。 */
-    val markdown: String get() = buildString {
-        append("# ${content.title}\n\n${content.overview}\n")
-        for (s in content.sections) { append("\n## ${s.heading}\n"); s.points.forEach { append("- $it\n") } }
-        if (content.decisions.isNotEmpty()) { append("\n## 決議\n"); content.decisions.forEach { append("- $it\n") } }
-        if (content.todos.isNotEmpty()) { append("\n## 待辦\n"); content.todos.forEach { append("- [ ] $it\n") } }
-    }
+    val markdown: String get() = content.markdown()
 }
 
-/** 錄音旁邊的逐字稿與摘要檔：`S12.baf` → `S12.transcript.json`、`S12.summary.json`。讀不到或壞掉回 null。 */
+/** 錄音旁邊的檔案：`S12.baf` → `S12.transcript.json`、`S12.summary.json`、`S12.translation.json`。讀不到或壞掉回 null。 */
 class NotesFiles(private val recordings: RecordingFiles) {
     private fun file(m: RecordingMeta, kind: String) = File(recordings.directory, m.fileName.removeSuffix(".baf") + ".$kind.json")
 
     fun transcript(m: RecordingMeta): Transcript? = read(file(m, "transcript"), Transcript.serializer())
     fun summary(m: RecordingMeta): Summary? = read(file(m, "summary"), Summary.serializer())
+    /** iOS 的裝置上草稿；Android 的草稿做好前，從 iPhone 搬過來的錄音會有。 */
+    fun draft(m: RecordingMeta): Summary? = read(file(m, "summary-apple"), Summary.serializer())
+    fun translation(m: RecordingMeta): TranslatedNotes? = read(file(m, "translation"), TranslatedNotes.serializer())
     fun save(m: RecordingMeta, t: Transcript) = write(m, "transcript", Transcript.serializer(), t)
     fun save(m: RecordingMeta, s: Summary) = write(m, "summary", Summary.serializer(), s)
+    fun save(m: RecordingMeta, t: TranslatedNotes) = write(m, "translation", TranslatedNotes.serializer(), t)
 
     private fun <T> read(f: File, s: KSerializer<T>): T? =
         if (f.exists()) runCatching { notesJson.decodeFromString(s, f.readText()) }.getOrNull() else null

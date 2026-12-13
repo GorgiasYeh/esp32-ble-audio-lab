@@ -14,6 +14,8 @@ android {
         targetSdk = 36
         versionCode = 1
         versionName = "0.1"
+        // 手機與 Apple 晶片 Mac 的模擬器都是 arm64；其他 CPU 的 ML Kit 函式庫約 46 MB，不包
+        ndk { abiFilters += "arm64-v8a" }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     // 語音範例跟 iOS 共用同一個檔（不複製一份 600 KB 的二進位檔）
@@ -33,6 +35,7 @@ dependencies {
     implementation(platform(libs.compose.bom))
     implementation(libs.compose.material3)
     implementation(libs.compose.ui.tooling.preview)
+    implementation(libs.mlkit.translate) // 裝置上翻譯（ADR 0021 H1）
     debugImplementation(libs.compose.ui.tooling)
     androidTestImplementation(libs.androidx.test.runner)
     androidTestImplementation(libs.androidx.test.ext.junit)

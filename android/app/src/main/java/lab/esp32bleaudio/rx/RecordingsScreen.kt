@@ -92,7 +92,7 @@ private fun RecordingRow(store: RecordingStore, notes: NotesStore, m: RecordingM
                     )
                 }
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    val title = notes.summaries[m.id]?.content?.title
+                    val title = (notes.summaries[m.id] ?: notes.drafts[m.id])?.content?.title
                     Text(title ?: dateText(m), style = MaterialTheme.typography.titleMedium, maxLines = 2)
                     if (title != null) Note(dateText(m))
                     Note("第 ${m.session} 段・${minSec(m.durationMs)}・${Formatter.formatShortFileSize(LocalContext.current, m.size)}")
@@ -104,8 +104,10 @@ private fun RecordingRow(store: RecordingStore, notes: NotesStore, m: RecordingM
                         when (m.id) {
                             in notes.summarizing -> Tag("整理中", MaterialTheme.colorScheme.onSurfaceVariant)
                             in notes.summaries -> Tag("摘要", MaterialTheme.colorScheme.primary)
+                            in notes.drafts -> Tag("草稿", MaterialTheme.colorScheme.primary)
                             in notes.transcripts -> Tag("逐字稿", MaterialTheme.colorScheme.primary)
                         }
+                        if (m.id in notes.translations) Tag("譯", MaterialTheme.colorScheme.tertiary)
                         if (m.markers.isNotEmpty()) {
                             Tag("標記 " + m.markers.joinToString("、") { minSec(it * ProtocolV2.FRAME_MS) }, MaterialTheme.colorScheme.primary)
                         }
