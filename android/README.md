@@ -1,6 +1,6 @@
 # android — 耳語（Android 版）
 
-Kotlin + Jetpack Compose，功能目標跟 `ios/` 一樣（ADR 0021）。A1–A3 完成，下一步 A4（BLE 實機）。
+Kotlin + Jetpack Compose，功能目標跟 `ios/` 一樣（ADR 0021）。A1–A3 完成；A4 的 BLE 程式完成、模擬器測過，等實機驗證。
 
 ## 環境（brew 安裝）
 ```sh
@@ -23,8 +23,13 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 ## 模組
 | 模組 | 內容 |
 |---|---|
-| `core/` | 純 Kotlin/JVM：協定 v0.2 編解碼、`.baf` 讀寫、補傳、收包統計（A1）；`VirtualDevice`、`LoopbackLink`、`Scheduler`（正式用單一執行緒、測試用虛擬時間）（A2）；`RxEngine`（App 端接收邏輯）、`FileSyncClient`、`RecordingFiles`、`StatsLogger`（A3）。`GoldenVectorsTest` 跟 `firmware/components/bap_proto/test/vectors.txt` 逐字比對 |
-| `app/` | Compose UI（裝置／錄音／診斷／設定）、虛擬裝置面板、Opus（MediaCodec，A2）；錄音清單、串流播放、匯出 m4a、診斷（A3）；之後加 BLE、ML Kit、Claude |
+| `core/` | 純 Kotlin/JVM：協定 v0.2 編解碼、`.baf` 讀寫、補傳、收包統計（A1）；`VirtualDevice`、`LoopbackLink`、`Scheduler`（正式用單一執行緒、測試用虛擬時間）（A2）；`RxEngine`（App 端接收邏輯）、`FileSyncClient`、`RecordingFiles`、`StatsLogger`（A3）；`GattLink`（BLE 連線流程）、`ProtocolSelfTest`（A4）。`GoldenVectorsTest` 跟 `firmware/components/bap_proto/test/vectors.txt` 逐字比對 |
+| `app/` | Compose UI（裝置／錄音／診斷／設定）、虛擬裝置面板、Opus（MediaCodec，A2）；錄音清單、串流播放、匯出 m4a、診斷（A3）；`AndroidGatt`、`DeviceSetup`（系統選擇器）、`RxService`（前景服務）（A4）；之後加 ML Kit、Claude |
+
+## 測 BLE
+手機接 USB 並打開「USB 偵錯」，`adb devices` 看得到就可以 `./gradlew :app:installDebug`。先跟 `mac-sim` 測（`../mac-sim/run.sh`），再跟板子測：
+App「裝置」分頁選 BLE →「新增裝置」→ 比對數字 →「診斷」分頁跑協定自我測試。
+沒有手機時，可以在模擬器登記一台假裝置，看重連與前景服務：`adb shell cmd companiondevice associate 0 lab.esp32bleaudio.rx C0:11:22:33:44:55`
 
 ## 資料位置（App 私有資料夾，不備份到雲端）
 `files/recordings/*.baf` + 同名 `.json`（格式跟 iOS 相同）、`files/recordings/incoming/`（收到一半、可續傳）、`files/logs/*.csv`。

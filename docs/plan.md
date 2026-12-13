@@ -445,8 +445,12 @@ Apple Translation framework 在手機上翻逐字稿、Claude 摘要、草稿：
 **未做**：還沒用耳朵聽過播放音質（實機再聽）；播放中來電、拔耳機的暫停沒有測。
 
 ### A4 BLE 實機
-- [ ] `BleLink`、CompanionDeviceManager 首次設定、配對、foreground service
-- [ ] 診斷頁的協定自我測試（F8，iOS `SelfTest.swift` 22 項）：從 A3 移過來，要有真的 BLE 裝置才有意義
+- [x] 連線流程 `GattLink` 放 `:core`（連線 → 配對 → MTU → 探索 → 讀 Status → 訂閱 → 就緒；請求排隊、重連、配對失敗 / 遺失），`AndroidGatt` 只包 `BluetoothGatt`。`GattLinkTest` 12 項跑在虛擬時間；故意改壞訂閱順序、請求佇列、配對被拒後重連、換連線後的過濾都會失敗（2026-12-13）。
+- [x] 首次設定（CompanionDeviceManager，不用掃描或位置權限）、解除配對、前景服務與通知、切換虛擬裝置 / BLE。
+- [x] 診斷頁的協定自我測試（F8）移植，22 項編號與名稱跟 iOS 相同；`:core` 測試與模擬器上的虛擬裝置（真的 MediaCodec Opus）都全過。`:core` 共 103 項。
+- [x] 模擬器（有模擬的藍牙，但連不到真的裝置）：權限提示、系統選擇器、取消、藍牙開關、離線解除配對；用 adb 登記一台不存在的裝置，確認 30 秒逾時後改成背景連線、前景服務在跑（2026-12-13）。
+- [ ] 實機要確認：數字比對、板子 10 秒踢除內能完成加密、裝置重置後的提示、背景 / 鎖定 30 分鐘收包、斷線重連要多久、整檔讀回速度、手機的 Opus 編解碼器
+- [ ] App 被系統終止後由裝置喚醒（iOS 的狀態還原；Android 可用 `CompanionDeviceService`）：先看實機上前景服務夠不夠
 - [ ] 手機 + mac-sim，再手機 + 板子
 
 ### A5 轉文字、Claude 摘要

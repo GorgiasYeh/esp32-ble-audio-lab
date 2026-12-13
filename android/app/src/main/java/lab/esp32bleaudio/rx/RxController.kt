@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.media.AudioManager
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -25,6 +26,8 @@ import lab.esp32bleaudio.core.AudioSource
 import lab.esp32bleaudio.core.EPaperRefresh
 import lab.esp32bleaudio.core.ExecutorScheduler
 import lab.esp32bleaudio.core.FakeEncoder
+import lab.esp32bleaudio.core.GattLink
+import lab.esp32bleaudio.core.LinkKind
 import lab.esp32bleaudio.core.LoopbackLink
 import lab.esp32bleaudio.core.PcmLoopSource
 import lab.esp32bleaudio.core.RecordingFiles
@@ -44,9 +47,15 @@ class RxController(private val app: Application) {
     val panel = VirtualPanelModel()
     val store = RecordingStore(app, files)
     private val speaker = VirtualSpeaker(app)
-    private val link = makeVirtualLink()
+    private val virtualLink by lazy { makeVirtualLink() }
+    private val bleLink = GattLink(scheduler)
+    /** 首次設定 / 移除裝置（主執行緒）。 */
+    val setup = DeviceSetup(app)
+    val bluetooth = BluetoothMonitor(app, bleLink) { setup.target?.address }
+    /** 解除配對後的提示。 */
+    var setupNote by mutableStateOf<String?>(null); private set
     /** 連線、錄音、故障注入等操作直接呼叫這裡（任何執行緒都可以）。 */
-    val engine = RxEngine(link, scheduler, files, logs)
+    val engine = RxEngine(if (initialKind() == LinkKind.BLE) bleLink else virtualLink, scheduler, files, logs)
 
     // Compose 狀態（只在主執行緒寫）
     var snapshot by mutableStateOf(RxSnapshot()); private set
@@ -59,11 +68,48 @@ class RxController(private val app: Application) {
         set(v) { keepOn = v; prefs.edit().putBoolean(KEEP_ON_KEY, v).apply() }
 
     init {
-        engine.onSnapshot = { s -> main.post { snapshot = s } }
+        engine.onSnapshot = { s -> main.post { snapshot = s; RxService.update(app, s) } }
         engine.onRecordingsChanged = { store.reload() }
         engine.onLogLine = ::addEvent
         observeSystem()
+        setup.onChange = ::applyTarget
+        applyTarget(setup.target)
+        engine.connect()
     }
+
+    private fun applyTarget(t: DeviceSetup.Target?) {
+        bleLink.setTarget(t?.let { AndroidGatt(app, setup.device(it), it.name, bleLink, scheduler) })
+        if (t != null) {
+            setupNote = null
+            engine.clearPairingErrors()
+            if (snapshot.linkKind == LinkKind.BLE) engine.connect()
+        }
+    }
+
+    /** 模擬器沒有真的藍牙裝置可以連，預設用虛擬裝置；手機預設 BLE。 */
+    private fun initialKind(): LinkKind = prefs.getString(LINK_KEY, null)?.let { runCatching { LinkKind.valueOf(it) }.getOrNull() }
+        ?: if (Build.HARDWARE == "ranchu" || Build.HARDWARE == "goldfish") LinkKind.VIRTUAL else LinkKind.BLE
+
+    fun switchLink(kind: LinkKind) {
+        prefs.edit().putString(LINK_KEY, kind.name).apply()
+        engine.switchLink(if (kind == LinkKind.BLE) bleLink else virtualLink)
+    }
+
+    /** 解除配對：裝置刪掉這支手機 → 斷線 → 清手機這邊。 */
+    fun unpair() = engine.unpair { main.post(::removeDevice) }
+
+    /** 只清手機這邊（兩邊配對資料不一致時用）。 */
+    fun resetSetup() {
+        engine.disconnect()
+        engine.clearPairingErrors()
+        removeDevice()
+    }
+
+    private fun removeDevice() {
+        setupNote = if (setup.remove()) null else "還要到手機「設定 > 已連線的裝置」忘記這台裝置，才能重新配對。"
+    }
+
+    fun shareSelfTest() = snapshot.selfTestReport?.let { app.shareFile(it, "text/markdown") }
 
     fun shareLog() {
         val f = File(logs, snapshot.logFile)
@@ -122,7 +168,10 @@ class RxController(private val app: Application) {
 
     private fun observeSystem() {
         app.registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
-            override fun onActivityResumed(a: Activity) = engine.updateContext("app_active") { it.copy(appState = "active") }
+            override fun onActivityResumed(a: Activity) {
+                bluetooth.refresh() // 使用者可能剛在設定裡改了權限
+                engine.updateContext("app_active") { it.copy(appState = "active") }
+            }
             override fun onActivityPaused(a: Activity) = engine.updateContext("app_inactive") { it.copy(appState = "inactive") }
             override fun onActivityStopped(a: Activity) = engine.updateContext("app_background") { it.copy(appState = "background") }
             override fun onActivityCreated(a: Activity, b: Bundle?) {}
@@ -150,6 +199,7 @@ class RxController(private val app: Application) {
 
     private companion object {
         const val TAG = "ErhYu"
+        const val LINK_KEY = "linkKind"
         const val SOURCE_KEY = "virtualSource"
         const val KEEP_ON_KEY = "keepScreenOn"
         const val MAX_EVENTS = 200

@@ -20,6 +20,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import lab.esp32bleaudio.core.FileSyncClient.Phase
+import lab.esp32bleaudio.core.LinkKind
 import lab.esp32bleaudio.core.LinkState
 import lab.esp32bleaudio.core.ProtocolV2
 import lab.esp32bleaudio.core.RxSnapshot
@@ -36,12 +37,15 @@ fun DeviceScreen(rx: RxController) {
     ) {
         Text("耳語", style = MaterialTheme.typography.titleLarge)
         Section("連線") {
+            Choice("裝置來源", listOf(LinkKind.VIRTUAL to "虛擬裝置", LinkKind.BLE to "BLE"), s.linkKind, true, rx::switchLink)
             InfoRow("狀態", s.link.label)
             InfoRow("裝置", s.deviceName.ifEmpty { "—" })
             s.deviceInfo?.let { InfoRow("韌體／協定", "${it.firmware}・v${it.protoMajor}.${it.protoMinor}") }
-            if (s.link == LinkState.Idle) Button(onClick = engine::connect) { Text("連線") }
-            else OutlinedButton(onClick = engine::disconnect) { Text("中斷連線") }
+            if (s.link == LinkState.Idle || s.link is LinkState.Unavailable) {
+                Button(onClick = engine::connect, enabled = s.link == LinkState.Idle && (s.linkKind == LinkKind.VIRTUAL || rx.setup.target != null)) { Text("連線") }
+            } else OutlinedButton(onClick = engine::disconnect) { Text("中斷連線") }
         }
+        if (s.linkKind == LinkKind.BLE) PairingSection(rx)
         Section("從 App 操作") {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (s.recording) {
@@ -54,7 +58,7 @@ fun DeviceScreen(rx: RxController) {
             s.lastError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
             s.lastWarning?.let { Text(it, color = MaterialTheme.colorScheme.tertiary, style = MaterialTheme.typography.bodyMedium) }
         }
-        Section("虛擬裝置（裝置本身的操作）") { VirtualDevicePanel(rx.panel) }
+        if (s.linkKind == LinkKind.VIRTUAL) Section("虛擬裝置（裝置本身的操作）") { VirtualDevicePanel(rx.panel) }
         Section("裝置狀態（以裝置為準）") {
             val d = s.device
             if (d == null) Note("尚未收到裝置狀態") else {

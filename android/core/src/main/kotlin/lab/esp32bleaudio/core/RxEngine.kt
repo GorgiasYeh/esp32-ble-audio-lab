@@ -2,10 +2,15 @@
 package lab.esp32bleaudio.core
 
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.TimeZone
+import kotlin.concurrent.thread
 
 /** 畫面顯示用的快照（不可變，可以直接丟到主執行緒）。 */
 data class RxSnapshot(
+    val linkKind: LinkKind = LinkKind.VIRTUAL,
     val link: LinkState = LinkState.Idle,
     val deviceName: String = "",
     val mtu: Int = 0,
@@ -15,6 +20,17 @@ data class RxSnapshot(
     val deviceInfo: DeviceInfo? = null,
     val lastError: String? = null,
     val lastWarning: String? = null,
+    /** 裝置那邊沒有這支手機的配對資料了（裝置被重置）：要移除後重新設定。 */
+    val pairingLost: Boolean = false,
+    /** 配對被拒絕、取消或逾時。 */
+    val pairingFailed: Boolean = false,
+    val unpairing: Boolean = false,
+    // 協定自我測試
+    val selfTestRunning: Boolean = false,
+    val selfTestSummary: String? = null,
+    val selfTestChecks: List<ProtocolSelfTest.Check> = emptyList(),
+    /** 報告檔（Markdown），可以分享。 */
+    val selfTestReport: File? = null,
     /** 本次接收（即時串流存檔中）。 */
     val liveFile: RecordingMeta? = null,
     // 檔案同步
@@ -53,7 +69,7 @@ data class RxSnapshot(
  * 不知道底下是哪種傳輸。狀態只在 [scheduler] 的執行緒上讀寫；公開方法任何執行緒都可以呼叫。
  */
 class RxEngine(
-    private val link: DeviceLink,
+    initialLink: DeviceLink,
     private val scheduler: Scheduler,
     private val files: RecordingFiles,
     private val logDirectory: File,
@@ -66,6 +82,8 @@ class RxEngine(
     var onLogLine: ((String) -> Unit)? = null
 
     var snapshot = RxSnapshot(); private set
+
+    private var link: DeviceLink = initialLink
 
     private val recorder = LiveRecorder(files, scheduler)
     /** 收到一半的檔案放在 incoming/，可續傳。 */
@@ -84,6 +102,15 @@ class RxEngine(
     private var fault = VirtualDevice.Fault()
     private var disconnects = 0
     private var lastAutoSyncMs: Long? = null
+
+    private var pairingLost = false
+    private var pairingFailed = false
+    private var unpairDone: ((String) -> Unit)? = null
+
+    private var selfTest: ProtocolSelfTest? = null
+    private var selfTestChecks: List<ProtocolSelfTest.Check> = emptyList()
+    private var selfTestSummary: String? = null
+    private var selfTestReport: File? = null
 
     private var nextReqId = 1
     private class Pending(val op: Opcode, val sentMs: Long)
@@ -124,8 +151,108 @@ class RxEngine(
 
     // 使用者操作
 
-    fun connect() = link.connect()
-    fun disconnect() = link.disconnect()
+    fun connect() = scheduler.post { pairingFailed = false; publish(); link.connect() }
+    fun disconnect() = scheduler.post { link.disconnect() }
+
+    /** 換裝置來源（虛擬裝置 ↔ BLE）並連線。 */
+    fun switchLink(new: DeviceLink) = scheduler.post {
+        if (new === link) return@post
+        val old = link
+        old.disconnect() // delegate 先留著：斷線事件要收尾（存檔、停同步）
+        scheduler.post {
+            old.delegate = null
+            link = new
+            new.delegate = this
+            device = null
+            deviceInfo = null
+            lastError = null
+            lastWarning = null
+            pairingLost = false
+            pairingFailed = false
+            logEvent("link_switch", "${new.kind}")
+            publish()
+            new.connect()
+        }
+    }
+
+    /**
+     * 解除配對（ADR 0012）：請裝置刪掉這支手機的綁定，斷線後呼叫 [done]（在 scheduler 執行緒上）讓 App 清手機這邊。
+     * 裝置沒連上也照樣完成；裝置那邊之後用「重置」清。
+     */
+    fun unpair(done: () -> Unit) = scheduler.post {
+        if (unpairDone != null) return@post
+        unpairDone = { reason ->
+            unpairDone = null // 回應與逾時都會走到這裡：只做一次
+            logEvent("unpair_done", reason)
+            link.disconnect()
+            device = null
+            deviceInfo = null
+            publish()
+            done()
+        }
+        if (link.state != LinkState.Ready) return@post unpairDone!!("offline")
+        send(Command.Unpair)
+        publish()
+        // 裝置刪綁定後會斷線，回應可能來不及送到
+        val mine = unpairDone
+        scheduler.postDelayed(2000) { if (unpairDone === mine) mine?.invoke("timeout") }
+    }
+
+    /** 重新設定前清掉配對錯誤提示。 */
+    fun clearPairingErrors() = scheduler.post { pairingLost = false; pairingFailed = false; publish() }
+
+    /** 協定自我測試：裝置要在待機、沒有在同步。會錄約 3 秒的測試段，驗完只刪除那一段。 */
+    fun runSelfTest() = scheduler.post {
+        if (selfTest != null) return@post
+        val blocked = when {
+            link.state != LinkState.Ready -> "未連線"
+            device?.state == StatusSnapshot.State.RECORDING -> "裝置錄音中，請先停止"
+            sync.phase != FileSyncClient.Phase.Idle -> "正在同步，等同步完成再測"
+            else -> null
+        }
+        if (blocked != null) {
+            selfTestSummary = "無法開始：$blocked"
+            return@post publish()
+        }
+        val l = link
+        val t = ProtocolSelfTest(send = l::sendControl, mtu = { l.mtu })
+        t.deviceName = l.deviceName
+        t.onCheck = { c ->
+            scheduler.post {
+                selfTestChecks += c
+                logEvent("selftest", "${c.id} ${c.outcome} ${c.title}：${c.detail}")
+                publish()
+            }
+        }
+        selfTest = t
+        selfTestChecks = emptyList()
+        selfTestSummary = null
+        selfTestReport = null
+        resend.linkDown()
+        logEvent("selftest_start", "link=${l.kind}")
+        publish()
+        thread(name = "selftest") {
+            val r = runCatching { t.run() }
+            scheduler.post { finishSelfTest(r) }
+        }
+    }
+
+    private fun finishSelfTest(result: kotlin.Result<ProtocolSelfTest.Report>) {
+        selfTest = null
+        result.onFailure { selfTestSummary = "測試中斷：$it" }.onSuccess { r ->
+            selfTestSummary = if (r.allPassed) "全數通過（${r.passed} 項）" else "通過 ${r.passed}、失敗 ${r.failed}、略過 ${r.skipped}"
+            runCatching {
+                val name = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT).format(Date(r.startedAtMs))
+                val dir = File(logDirectory, "selftest").apply { mkdirs() }
+                selfTestReport = File(dir, "selftest-$name.md").apply { writeText(r.markdown) }
+            }.onFailure { logEvent("selftest_save_failed", "$it") }
+        }
+        logEvent("selftest_done", selfTestSummary ?: "")
+        // 測試期間沒處理的狀態：重新讀一次，讓畫面與自動同步回到正軌
+        if (link.state == LinkState.Ready) send(Command.GetStatus)
+        publish()
+    }
+
     fun startRecording() = send(Command.StartRecording)
     fun stopRecording() = send(Command.StopRecording)
     fun addMarker() = send(Command.AddMarker)
@@ -222,6 +349,7 @@ class RxEngine(
             Opcode.RESEND -> return resend.handleResponse(r)
             else -> {}
         }
+        if (op == Opcode.UNPAIR && r.result == Result.OK) unpairDone?.invoke("ok")
         if (r.result != Result.OK) lastError = "${op?.label ?: "未知指令"}失敗：${r.result.label}"
         when (val b = r.body) {
             is DeviceMessage.Body.Info -> {
@@ -246,6 +374,7 @@ class RxEngine(
 
     /** 連上後、或還有未同步檔案時自動同步（device-ux.md）。失敗時不要每個狀態都重來：至少隔 15 秒。 */
     private fun autoSyncIfNeeded() {
+        if (selfTest != null) return
         val d = device ?: return
         if (d.unsyncedFiles <= 0 || link.state != LinkState.Ready || sync.phase != FileSyncClient.Phase.Idle) return
         if (lastAutoSyncMs?.let { scheduler.nowMs() - it < 15_000 } == true) return
@@ -253,7 +382,7 @@ class RxEngine(
     }
 
     private fun startSync(reason: String) {
-        if (link.state != LinkState.Ready) return
+        if (link.state != LinkState.Ready || selfTest != null) return
         lastAutoSyncMs = scheduler.nowMs()
         logEvent("sync_start", reason)
         sync.start()
@@ -296,7 +425,7 @@ class RxEngine(
         }
         recorder.periodicSave()
         sync.tick(now)
-        if (link.state == LinkState.Ready) resend.poll(recorder.assembler, now)
+        if (link.state == LinkState.Ready && selfTest == null) resend.poll(recorder.assembler, now)
         autoSyncIfNeeded()
         // 沒連線時不寫，log 檔才不會一直長
         if (link.state != LinkState.Idle) logger.write("stat", context, stats, kBps1s, averageKBps(), link.mtu)
@@ -315,6 +444,9 @@ class RxEngine(
 
     private fun publish() {
         snapshot = RxSnapshot(
+            linkKind = link.kind, pairingLost = pairingLost, pairingFailed = pairingFailed, unpairing = unpairDone != null,
+            selfTestRunning = selfTest != null, selfTestSummary = selfTestSummary, selfTestChecks = selfTestChecks,
+            selfTestReport = selfTestReport,
             link = link.state, deviceName = link.deviceName, mtu = link.mtu, disconnects = disconnects,
             device = device, deviceInfo = deviceInfo, lastError = lastError, lastWarning = lastWarning, liveFile = recorder.meta,
             sync = syncProgress, syncCompleted = sync.completedCount, syncResumed = sync.resumedCount,
@@ -329,24 +461,46 @@ class RxEngine(
 
     // DeviceLinkDelegate（scheduler 執行緒）
 
+    // 換掉的 link 可能還有排隊中的回呼，不處理
+
     override fun onStateChanged(link: DeviceLink, state: LinkState) {
+        if (link !== this.link) return
         logEvent("conn_state", state.label)
-        if (state == LinkState.Ready) handshake() else { sync.linkDown(); resend.linkDown() }
+        if (state == LinkState.Ready) {
+            pairingLost = false
+            pairingFailed = false
+            handshake()
+        } else { sync.linkDown(); resend.linkDown() }
         publish()
     }
 
-    override fun onAudio(link: DeviceLink, data: Bytes) = handleAudio(data)
+    // 自我測試進行中：notify 只給測試看，不存檔、不同步
+
+    override fun onAudio(link: DeviceLink, data: Bytes) {
+        if (link !== this.link) return
+        selfTest?.receiveAudio(data) ?: handleAudio(data)
+    }
 
     override fun onStatus(link: DeviceLink, data: Bytes) {
+        if (link !== this.link) return
+        selfTest?.let { return it.receiveStatus(data) }
         handleMessage(DeviceMessage.decode(data) ?: return logEvent("bad_status", data.hex()))
     }
 
     override fun onFile(link: DeviceLink, data: Bytes) {
+        if (link !== this.link) return
+        selfTest?.let { return it.receiveFile(data) }
         sync.handleChunk(FileChunk.decode(data) ?: return logEvent("bad_file_chunk", "len=${data.size}"))
     }
 
     override fun onEvent(link: DeviceLink, event: String, detail: String) {
-        if (event == "disconnected") disconnects++
+        if (link !== this.link) return
+        when (event) {
+            "disconnected" -> disconnects++
+            "pairing_lost" -> pairingLost = true
+            "pairing_failed" -> pairingFailed = true
+            "pairing_suspect" -> lastWarning = "裝置一直在就緒前斷線。如果裝置被重置過，請移除裝置後重新設定。"
+        }
         logEvent(event, detail)
     }
 }

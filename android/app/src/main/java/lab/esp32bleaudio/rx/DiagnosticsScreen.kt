@@ -1,4 +1,4 @@
-// 「診斷」分頁：收包統計、系統狀態、log。對應 iOS ContentView 的 DiagnosticsTab（協定自我測試在 A4 跟 BLE 一起做）。
+// 「診斷」分頁：收包統計、系統狀態、log。對應 iOS ContentView 的 DiagnosticsTab。
 package lab.esp32bleaudio.rx
 
 import androidx.compose.foundation.layout.Arrangement
@@ -16,8 +16,11 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import lab.esp32bleaudio.core.LinkKind
+import lab.esp32bleaudio.core.ProtocolSelfTest.Outcome
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -46,6 +49,14 @@ fun DiagnosticsScreen(rx: RxController) {
                 InfoRow("吞吐量（平均）", "%.2f KB/s".format(s.kBpsAvg))
             }
         }
+        item { SelfTestSection(rx) }
+        if (s.linkKind == LinkKind.BLE) item {
+            Section("配對") {
+                InfoRow("已設定的裝置", rx.setup.target?.name ?: "—")
+                OutlinedButton(onClick = rx::resetSetup, enabled = rx.setup.target != null) { Text("移除裝置（只清手機這邊）") }
+                Note("兩邊配對資料不一致時用。之後到「裝置」分頁重新新增；裝置那邊用「連線設定 > 重置」清。")
+            }
+        }
         item {
             Section("系統") {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -66,5 +77,32 @@ fun DiagnosticsScreen(rx: RxController) {
         items(rx.events) {
             Text(it, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
         }
+    }
+}
+
+@Composable
+private fun SelfTestSection(rx: RxController) {
+    val s = rx.snapshot
+    Section("協定自我測試") {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { rx.engine.runSelfTest() }, enabled = s.ready && !s.selfTestRunning) {
+                Text(if (s.selfTestRunning) "測試中…" else "執行（約 6 秒）")
+            }
+            if (s.selfTestReport != null) OutlinedButton(onClick = { rx.shareSelfTest() }) { Text("分享報告") }
+        }
+        s.selfTestSummary?.let { sum ->
+            val ok = s.selfTestChecks.isNotEmpty() && s.selfTestChecks.all { it.outcome == Outcome.PASS }
+            Text(sum, style = MaterialTheme.typography.titleMedium, color = if (ok) Color(0xFF2E7D32) else MaterialTheme.colorScheme.error)
+        }
+        s.selfTestChecks.forEach { c ->
+            val (mark, color) = when (c.outcome) {
+                Outcome.PASS -> "✓" to Color(0xFF2E7D32)
+                Outcome.FAIL -> "✗" to MaterialTheme.colorScheme.error
+                Outcome.SKIP -> "–" to MaterialTheme.colorScheme.onSurfaceVariant
+            }
+            Text("$mark ${c.id}. ${c.title}", style = MaterialTheme.typography.bodyMedium, color = color)
+            Note(c.detail)
+        }
+        Note("依 ble-gatt.md 逐條驗收目前連線的裝置。裝置要在待機；會錄約 3 秒，驗完只刪除那一段，其他檔案不動。")
     }
 }

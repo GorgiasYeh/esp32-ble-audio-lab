@@ -101,4 +101,32 @@ class RxEngineTest {
         val columns = StatsLogger.HEADER.split(",").size
         assertTrue(rows.drop(1).all { it.substringBefore('"').split(",").size == columns }, "每列欄位數相同")
     }
+
+    @Test fun unpairRunsCleanupOnceAndStaysDisconnected() {
+        val (_, e) = make()
+        var done = 0
+        e.unpair { done++ }; e.unpair { done++ }
+        s.advance(5000)
+        assertEquals(1, done)
+        assertEquals(LinkState.Idle, e.snapshot.link)
+        e.unpair { done++ }; s.runPending() // 沒連線也能清手機這邊
+        assertEquals(2, done)
+    }
+
+    @Test fun switchingLinkFinishesLiveRecordingAndIgnoresOldLink() {
+        val (old, e) = make()
+        e.startRecording(); s.advance(1000)
+        val new = LoopbackLink(s, LoopbackLink.Config().apply { device.name = "Second" })
+        e.switchLink(new); s.advance(1000)
+        assertEquals("Second", e.snapshot.deviceName)
+        assertTrue(e.snapshot.ready)
+        assertEquals(LinkState.Idle, old.state)
+        assertNull(e.snapshot.liveFile, "新裝置沒在錄，舊的那段收尾")
+        assertEquals(1, files.list().size)
+        assertEquals(false, e.snapshot.recording)
+        old.connect(); s.advance(1000)
+        old.device.shortPress(); s.advance(2000) // 舊裝置自己又錄起來：跟 App 無關
+        assertNull(e.snapshot.liveFile)
+        assertEquals(1, files.list().size)
+    }
 }

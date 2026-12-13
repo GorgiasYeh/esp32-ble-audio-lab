@@ -17,7 +17,7 @@ iOS 版「耳語」（`ios/`，約 7,500 行 Swift，含 `shared/BLEAudioKit`）
 跟 iOS 不同、要另外決定的地方：
 - Android 沒有 AccessorySetupKit、`SpeechTranscriber`、Apple Foundation Models、Translation framework。
 - 背景收 BLE：iOS 用 `bluetooth-central` 背景模式；Android 要 foreground service。
-- 模擬器跟 iOS 模擬器一樣**沒有藍牙**，要靠虛擬裝置。
+- 模擬器連不到真的藍牙裝置（有模擬的藍牙，可以測權限與選擇器，A4 確認），跟 iOS 模擬器一樣要靠虛擬裝置。
 
 ## 選項
 ### A. 語言與 UI
@@ -70,14 +70,14 @@ A1、B1、C1、D1、E1（待驗證）、F1、G1（待驗證，不支援就隱藏
 | 模組 | 內容 | 測試 |
 |---|---|---|
 | `:core` | 純 Kotlin/JVM：協定 v0.2 編解碼、`.baf` 讀寫、補傳（resend）、收包統計、`DeviceLink` 介面、`VirtualDevice`、`LoopbackLink`、Transcript / Summary / TranslatedNotes 資料格式 | Mac 上 `gradle :core:test`；golden vectors 跟 Swift、C 比對 |
-| `:app` | Compose UI（裝置／錄音／診斷／設定 分頁、詳細頁）、`BleLink`（`BluetoothGatt`）、Opus（MediaCodec）、foreground service、ML Kit、Claude | 模擬器（虛擬裝置）→ 手機 + mac-sim → 手機 + 板子 |
+| `:app` | Compose UI（裝置／錄音／診斷／設定 分頁、詳細頁）、`AndroidGatt`（`BluetoothGatt`）、Opus（MediaCodec）、foreground service、ML Kit、Claude | 模擬器（虛擬裝置）→ 手機 + mac-sim → 手機 + 板子 |
 
 - Package `lab.esp32bleaudio.rx`（跟 iOS bundle id 一樣）；App 名稱「耳語」；icon 沿用 ADR 0020 的電子紙波形（轉成 adaptive icon）。
 - `minSdk 31`（ML Kit GenAI 語音 Basic 模式最低版本；也涵蓋 MediaCodec Opus 編碼的 API 29 與新的藍牙權限 API 31）、`targetSdk 36`。
 - Gradle wrapper 固定版本放進版控，`local.properties`（SDK 路徑）不進版控。
 
 ### BLE
-- `BleLink` 實作 `:core` 的 `DeviceLink`：連線 → `requestMtu(517)` → 訂閱 Audio / Status / File → `getInfo` → `setTime` → `getStatus`（跟 iOS 順序相同，不自動開始錄音）。
+- `GattLink`（在 `:core`，A4 補充）實作 `:core` 的 `DeviceLink`：連線 → `requestMtu(517)` → 訂閱 Audio / Status / File → `getInfo` → `setTime` → `getStatus`（跟 iOS 順序相同，不自動開始錄音）。
 - 所有 characteristic 要求加密（ADR 0012）：第一次讀寫遇到 Insufficient Authentication，Android 會自動配對；裝置在配對模式時手機跳系統數字比對。
 - 斷線自動重連（`autoConnect = true`）；收音訊時用 `connectedDevice` 類型的 foreground service，通知欄顯示錄音狀態。
 - 解除配對：送 `unpair` → 收到回應後移除 bond 與 companion association。
@@ -89,19 +89,28 @@ A1、B1、C1、D1、E1（待驗證）、F1、G1（待驗證，不支援就隱藏
 - **`allowBackup="false"`**：錄音與逐字稿不自動備份到雲端。代價是換手機或重裝時不會跟著還原，要自己匯出。
 - **分享用 FileProvider**：只開放匯出的 m4a（快取）與 log 資料夾；`.baf` 正本不開放。
 
+### A4 實作補充（2026-12-13）
+- **連線流程放 `:core`（`GattLink`），平台呼叫藏在 `GattClient` 介面後面**：Android 的 `BluetoothGatt` 一次只收一個請求，第二個會被直接丟掉，所以全部排隊。順序、逾時、重連、配對失敗都能在 Mac 上用虛擬時間測。
+- **先配對再做其他事，先讀 Status 再訂閱**：沒有綁定時連上就 `createBond()`。Status 要求加密，已綁定的手機在讀它時完成加密，趕在裝置踢除未加密連線（10 秒，ADR 0012）之前。
+- **重連**：剛斷線先直接連一次（快），失敗改用 `autoConnect = true`（不會逾時、省電）。原本寫的「一律 autoConnect」回連較慢。
+- **配對有問題就停下來**：配對被拒或配對資料遺失時不自動重連，免得一直跳配對視窗。遺失的判斷：Android 16 用 `ACTION_KEY_MISSING`；較舊的版本看讀 Status 的認證錯誤，或連續 3 次在就緒前斷線（只提示，繼續重連）。
+- **解除配對**：Android 16 起用 `CompanionDeviceManager.removeBond`；更舊的版本沒有公開 API，App 提示使用者到系統設定「忘記裝置」（不用反射呼叫隱藏的 API）。
+- **權限**：只要 `BLUETOOTH_CONNECT`；通知權限可以拒絕。
+- 協定自我測試的說明與編號跟 iOS 相同，兩邊報告可以直接對照。
+
 ### 階段（記在 `docs/plan.md` E8）
 | 階段 | 內容 | 在哪裡驗證 |
 |---|---|---|
 | **A1** | Gradle 專案骨架、`:core` 協定 v0.2 + golden vectors | Mac `gradle :core:test`、模擬器開得起來 |
 | **A2** | `VirtualDevice` + `LoopbackLink`、虛擬裝置面板、MediaCodec Opus | 模擬器：從 App 與虛擬按鍵錄音 |
 | **A3** | 錄音清單、播放、匯出 m4a、診斷頁與 log | 模擬器 |
-| **A4** | `BleLink`、CompanionDeviceManager、配對、foreground service | 手機 + mac-sim，再手機 + 板子 |
+| **A4** | `GattLink`、`AndroidGatt`、CompanionDeviceManager、配對、foreground service | 手機 + mac-sim，再手機 + 板子 |
 | **A5** | 轉文字、Claude 摘要（金鑰存 Android Keystore） | 手機（先確認 zh-TW） |
 | **A6** | 裝置上草稿、翻譯 | 手機 |
 
 ## 影響
 - 協定改版時多一個要跟上的實作：`vectors.txt` 變了，`:core` 測試會失敗（跟韌體一樣的保護）。
-- 模擬器沒有藍牙；Gemini Nano、ML Kit GenAI 語音在模擬器上大概不能用，A5、A6 只能在手機驗證。
+- 模擬器連不到真的藍牙裝置；Gemini Nano、ML Kit GenAI 語音在模擬器上大概不能用，A5、A6 只能在手機驗證。
 - 待驗證（A5、A6 開始前先在使用者的手機確認）：
   - ML Kit GenAI 語音是否支援 zh-TW、辨識品質（用 `tools/asr-cer.py` 跟 iOS 比）。不支援就回到選項 E3，另外再做決定。
   - 手機是否支援 Gemini Nano Prompt API、中文輸出品質。

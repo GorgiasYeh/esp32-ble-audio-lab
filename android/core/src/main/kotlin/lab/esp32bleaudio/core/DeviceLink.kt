@@ -2,7 +2,7 @@
 package lab.esp32bleaudio.core
 
 /**
- * 實作：[LoopbackLink]（記憶體內虛擬裝置）、Android 的 BleLink（之後，A4）。
+ * 實作：[LoopbackLink]（記憶體內虛擬裝置）、[GattLink]（BLE，平台呼叫由 App 的 AndroidGatt 提供）。
  * 傳的都是 GATT 層的原始 bytes，讓兩種實作的行為對 App 完全一樣。
  * 所有 delegate 回呼都在 link 的 scheduler 執行緒上。
  */
