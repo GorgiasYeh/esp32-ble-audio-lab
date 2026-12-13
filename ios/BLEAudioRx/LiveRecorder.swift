@@ -43,6 +43,8 @@ final class LiveRecorder {
     private(set) var meta: RecordingMeta?
     private(set) var assembler: FrameAssembler?
     private var startTimes: [UInt32: UInt32] = [:]
+    /// 剛收到 sessionStopped 的段：背壓時最後幾包音訊會比事件晚到，不能當成新的一段（否則清單多一筆殘段）。
+    private var stoppedSession: UInt32?
     /// 每段開始時才讀：App 啟動時還沒連上裝置，名稱是空字串，不能先存下來。
     var deviceName: () -> String = { "" }
     /// 一段結束（完整或中斷）時呼叫。
@@ -52,6 +54,7 @@ final class LiveRecorder {
 
     func sessionStarted(session: UInt32, startUnix: UInt32) {
         startTimes[session] = startUnix
+        stoppedSession = nil
         if meta?.session != session { finish(complete: false) }
         if meta == nil { begin(session: session, joinedLate: false) }
     }
@@ -59,6 +62,7 @@ final class LiveRecorder {
     /// 即時串流封包。回傳是否在前面留下新缺口。
     @discardableResult
     func handle(_ p: StreamPacket) -> Bool {
+        if p.session == stoppedSession { return false }
         if meta?.session != p.session {
             finish(complete: false)
             begin(session: p.session, joinedLate: p.seq > 0)
@@ -87,6 +91,7 @@ final class LiveRecorder {
     }
 
     func sessionStopped(session: UInt32, frames: UInt32) {
+        stoppedSession = session
         guard meta?.session == session, let a = assembler else { return }
         a.extend(to: Int(frames))
         finish(complete: true)
@@ -94,6 +99,7 @@ final class LiveRecorder {
 
     /// 裝置狀態：沒在錄、或已換到別段，就把手上這段收尾（斷線期間結束的段，P3 再從裝置讀完整檔）。
     func status(_ s: StatusSnapshot) {
+        if s.state == .recording, s.session == stoppedSession { stoppedSession = nil }
         guard let meta else { return }
         if s.state == .idle || s.session != meta.session { finish(complete: false) }
     }
