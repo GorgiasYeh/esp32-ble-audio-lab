@@ -125,7 +125,7 @@ class RecordingFiles(val directory: File) {
         }
 
         /** 先寫暫存檔再改名：寫到一半 App 被終止，舊檔還在。 */
-        private fun writeAtomic(f: File, data: ByteArray) {
+        internal fun writeAtomic(f: File, data: ByteArray) {
             val tmp = File(f.parentFile, f.name + ".tmp")
             tmp.writeBytes(data)
             java.nio.file.Files.move(tmp.toPath(), f.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING,

@@ -98,6 +98,13 @@ A1、B1、C1、D1、E1（待驗證）、F1、G1（待驗證，不支援就隱藏
 - **權限**：只要 `BLUETOOTH_CONNECT`；通知權限可以拒絕。
 - 協定自我測試的說明與編號跟 iOS 相同，兩邊報告可以直接對照。
 
+### A5 實作補充（2026-12-13，摘要部分；轉文字等手機）
+- **`Summarizer` 放 `:core`**：SDK 是純 JVM，可以在 Mac 上用真的 SDK 打本機假伺服器測。prompt 兩個平台各有一份，測試會讀 `Summarizer.swift` 比對。
+- **SDK 3.21 用 `Authorization: Bearer` 送金鑰**（iOS 是 `x-api-key`），API 版本同樣是 `2026-10-21`。
+- **代價是體積**：SDK 核心 jar 54 MB，debug APK 從 36 MB 變約 98 MB（沒有用 R8 縮小）。自己用可以接受；在意的話先試 release + R8，再不行改用選項 F2（自己打 REST）。
+- **金鑰**：Keystore 裡的 AES-GCM 金鑰加密後存 SharedPreferences。
+- 明文連線只在 debug 版、只對 `127.0.0.1` 開放（給測試的假伺服器用）。
+
 ### 階段（記在 `docs/plan.md` E8）
 | 階段 | 內容 | 在哪裡驗證 |
 |---|---|---|

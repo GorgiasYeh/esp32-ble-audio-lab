@@ -1,7 +1,8 @@
-// 「錄音」分頁：清單、播放、匯出 m4a、刪除。對應 iOS RecordingsView.swift（逐字稿與摘要在 A5）。
+// 「錄音」分頁：清單、播放、匯出 m4a、刪除。對應 iOS RecordingsView.swift。
 package lab.esp32bleaudio.rx
 
 import android.text.format.Formatter
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -38,15 +39,18 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 import kotlinx.coroutines.delay
 import lab.esp32bleaudio.core.ProtocolV2
 import lab.esp32bleaudio.core.RecordingMeta
 
 @Composable
-fun RecordingsScreen(store: RecordingStore, liveId: String?) {
+fun RecordingsScreen(store: RecordingStore, notes: NotesStore, liveId: String?, openId: String?, onOpen: (String?) -> Unit, onSettings: () -> Unit) {
+    LaunchedEffect(store.items) { notes.load(store.items) }
+    // 每次都從清單拿最新的（同步回來後 frames、標記會變）；被刪掉就回清單
+    store.items.firstOrNull { it.id == openId }?.let { m ->
+        BackHandler { onOpen(null) }
+        return RecordingDetailScreen(store, notes, m, live = m.id == liveId, onBack = { onOpen(null) }, onSettings = onSettings)
+    }
     var deleting by remember { mutableStateOf<RecordingMeta?>(null) }
     LaunchedEffect(liveId) { store.reload() }
 
@@ -55,7 +59,7 @@ fun RecordingsScreen(store: RecordingStore, liveId: String?) {
         if (store.items.isEmpty()) item { Note("還沒有錄音。到「裝置」分頁按 PWR 或「開始錄音」。") }
         items(store.items, key = { it.id }) { m ->
             // 接收中的那段還在寫，不能刪
-            RecordingRow(store, m, live = m.id == liveId, onDelete = { deleting = m })
+            RecordingRow(store, notes, m, live = m.id == liveId, onOpen = { onOpen(m.id) }, onDelete = { deleting = m })
         }
     }
 
@@ -70,22 +74,14 @@ fun RecordingsScreen(store: RecordingStore, liveId: String?) {
             dismissButton = { TextButton(onClick = { deleting = null }) { Text("取消") } },
         )
     }
-    store.error?.let { e ->
-        AlertDialog(
-            onDismissRequest = { store.error = null },
-            title = { Text("錯誤") }, text = { Text(e) },
-            confirmButton = { TextButton(onClick = { store.error = null }) { Text("好") } },
-        )
-    }
+    ErrorDialog(store.error) { store.error = null }
 }
-
-private fun dateText(m: RecordingMeta) = SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.TAIWAN).format(Date(m.startMs))
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun RecordingRow(store: RecordingStore, m: RecordingMeta, live: Boolean, onDelete: () -> Unit) {
+private fun RecordingRow(store: RecordingStore, notes: NotesStore, m: RecordingMeta, live: Boolean, onOpen: () -> Unit, onDelete: () -> Unit) {
     val current = store.playingId == m.id
-    Card(Modifier.fillMaxWidth()) {
+    Card(onClick = onOpen, modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 val playing = current && !store.paused
@@ -96,13 +92,20 @@ private fun RecordingRow(store: RecordingStore, m: RecordingMeta, live: Boolean,
                     )
                 }
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(dateText(m), style = MaterialTheme.typography.titleMedium)
+                    val title = notes.summaries[m.id]?.content?.title
+                    Text(title ?: dateText(m), style = MaterialTheme.typography.titleMedium, maxLines = 2)
+                    if (title != null) Note(dateText(m))
                     Note("第 ${m.session} 段・${minSec(m.durationMs)}・${Formatter.formatShortFileSize(LocalContext.current, m.size)}")
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (live) Tag("● 接收中", MaterialTheme.colorScheme.error)
-                        if (m.syncedFromDevice == true) Tag("✓ 已同步", Color(0xFF2E7D32))
-                        if (m.lostFrames > 0) Tag("缺 ${m.lostFrames} frame", Color(0xFFB45309))
-                        if (!m.complete && !live) Tag("未完整", Color(0xFFB45309))
+                        if (m.syncedFromDevice == true) Tag("✓ 已同步", OkGreen)
+                        if (m.lostFrames > 0) Tag("缺 ${m.lostFrames} frame", WarnOrange)
+                        if (!m.complete && !live) Tag("未完整", WarnOrange)
+                        when (m.id) {
+                            in notes.summarizing -> Tag("整理中", MaterialTheme.colorScheme.onSurfaceVariant)
+                            in notes.summaries -> Tag("摘要", MaterialTheme.colorScheme.primary)
+                            in notes.transcripts -> Tag("逐字稿", MaterialTheme.colorScheme.primary)
+                        }
                         if (m.markers.isNotEmpty()) {
                             Tag("標記 " + m.markers.joinToString("、") { minSec(it * ProtocolV2.FRAME_MS) }, MaterialTheme.colorScheme.primary)
                         }
@@ -125,7 +128,7 @@ private fun RecordingRow(store: RecordingStore, m: RecordingMeta, live: Boolean,
 }
 
 @Composable
-private fun Progress(store: RecordingStore, m: RecordingMeta) {
+fun Progress(store: RecordingStore, m: RecordingMeta) {
     var position by remember(m.id) { mutableLongStateOf(store.positionMs) }
     var dragging by remember(m.id) { mutableStateOf<Float?>(null) }
     LaunchedEffect(m.id) {

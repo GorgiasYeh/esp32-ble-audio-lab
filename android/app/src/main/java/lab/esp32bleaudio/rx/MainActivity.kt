@@ -25,7 +25,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 
-/** 分頁跟 iOS 一樣：裝置、錄音、診斷、設定（ADR 0021）。設定分頁在 A5 加。 */
+/** 分頁跟 iOS 一樣：裝置、錄音、診斷、設定（ADR 0021）。 */
 enum class Tab(val title: String, val icon: Int) {
     Device("裝置", android.R.drawable.stat_sys_data_bluetooth),
     Recordings("錄音", android.R.drawable.ic_btn_speak_now),
@@ -46,6 +46,8 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun App(rx: RxController) {
     var tab by rememberSaveable { mutableStateOf(Tab.Device) }
+    // 放在這裡：切到設定再回來，還在同一段錄音
+    var openRecording by rememberSaveable { mutableStateOf<String?>(null) }
     val view = LocalView.current
     LaunchedEffect(rx.keepScreenOn) { view.keepScreenOn = rx.keepScreenOn }
     Scaffold(
@@ -65,9 +67,9 @@ fun App(rx: RxController) {
         Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
             when (tab) {
                 Tab.Device -> DeviceScreen(rx)
-                Tab.Recordings -> RecordingsScreen(rx.store, rx.snapshot.liveFile?.id)
+                Tab.Recordings -> RecordingsScreen(rx.store, rx.notes, rx.snapshot.liveFile?.id, openRecording, { openRecording = it }) { tab = Tab.Settings }
                 Tab.Diagnostics -> DiagnosticsScreen(rx)
-                Tab.Settings -> Text("設定（A5 加入 Claude 金鑰等）", style = MaterialTheme.typography.titleMedium)
+                Tab.Settings -> SettingsScreen(rx.notes)
             }
         }
     }

@@ -1,0 +1,6 @@
+<!-- 只有 debug 版：測試用的假伺服器在本機，沒有 TLS -->
+<network-security-config>
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">127.0.0.1</domain>
+    </domain-config>
+</network-security-config>

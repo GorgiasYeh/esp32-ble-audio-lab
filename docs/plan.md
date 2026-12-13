@@ -455,7 +455,11 @@ Apple Translation framework 在手機上翻逐字稿、Claude 摘要、草稿：
 
 ### A5 轉文字、Claude 摘要
 - [ ] 先在手機確認 ML Kit GenAI 語音支援 zh-TW
-- [ ] 轉文字、Claude 摘要（Java SDK，金鑰存 Android Keystore）
+- [ ] 轉文字（自動排隊、重轉）
+- [x] 逐字稿與摘要的檔案格式、`Summarizer`（官方 Java SDK）放 `:core`，prompt 有測試跟 Swift 版逐行比對；用本機假伺服器測請求與錯誤，`:core` 共 113 項（2026-12-13）。
+- [x] 設定分頁（金鑰用 Android Keystore 加密、測試連線）、詳細頁（播放、摘要、逐字稿點一句播放、分享）、清單顯示摘要標題。
+- [x] 模擬器：假伺服器的摘要解析、金鑰加解密（Android 測試共 7 項）；手寫逐字稿與摘要檔看畫面；假金鑰連真的 API 回 401，訊息正常。
+- [ ] 用真的金鑰從 App 產生一次摘要（使用者自己貼金鑰）
 
 ### A6 草稿、翻譯
 - [ ] 確認手機支援 Gemini Nano Prompt API；ML Kit `zh` 譯文是繁體還是簡體

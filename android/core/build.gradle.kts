@@ -8,6 +8,7 @@ kotlin { jvmToolchain(17) }
 
 dependencies {
     implementation(libs.kotlinx.serialization.json) // 錄音中繼資料（跟 iOS 同格式的 .json）
+    implementation(libs.anthropic.java) // 摘要（ADR 0021 F1）
     testImplementation(libs.kotlin.test)
     testImplementation(libs.junit)
 }
@@ -15,4 +16,6 @@ dependencies {
 tasks.test {
     // 跟 Swift、韌體共用的位元組範例
     systemProperty("vectorsFile", rootProject.file("../firmware/components/bap_proto/test/vectors.txt").absolutePath)
+    // 摘要的 prompt 要跟 iOS 一樣
+    systemProperty("summarizerSwift", rootProject.file("../shared/BLEAudioKit/Sources/NotesKit/Summarizer.swift").absolutePath)
 }

@@ -46,6 +46,7 @@ class RxController(private val app: Application) {
 
     val panel = VirtualPanelModel()
     val store = RecordingStore(app, files)
+    val notes = NotesStore(app, files)
     private val speaker = VirtualSpeaker(app)
     private val virtualLink by lazy { makeVirtualLink() }
     private val bleLink = GattLink(scheduler)
