@@ -78,6 +78,8 @@ class RxEngine(
     var onSnapshot: ((RxSnapshot) -> Unit)? = null
     /** 錄音清單有變（即時那段結束、或同步完一段）。 */
     var onRecordingsChanged: (() -> Unit)? = null
+    /** 一段錄音存好了（即時那段結束、或同步回完整檔）：可以轉文字。 */
+    var onRecordingSaved: ((RecordingMeta) -> Unit)? = null
     /** 給畫面與 logcat 的一行事件。 */
     var onLogLine: ((String) -> Unit)? = null
 
@@ -123,7 +125,7 @@ class RxEngine(
 
     init {
         recorder.deviceName = { link.deviceName }
-        recorder.onFinish = { onRecordingsChanged?.invoke() }
+        recorder.onFinish = { onRecordingsChanged?.invoke(); if (it.frames > 0) onRecordingSaved?.invoke(it) }
         recorder.onError = { lastError = "存檔失敗：${it.message}"; logEvent("save_failed", "$it") }
         resend.send = ::send
         resend.onLog = { logEvent("resend", it) }
@@ -140,6 +142,7 @@ class RxEngine(
                 .onSuccess {
                     logEvent("sync_saved", "${it.fileName} frames=${it.frames} markers=${it.markers.size} crc=%08X".format(it.crc32))
                     onRecordingsChanged?.invoke()
+                    onRecordingSaved?.invoke(it)
                 }
                 .onFailure { logEvent("sync_save_failed", "$it") }
                 .isSuccess

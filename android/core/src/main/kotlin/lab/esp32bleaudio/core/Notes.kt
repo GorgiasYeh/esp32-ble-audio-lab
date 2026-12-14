@@ -126,11 +126,13 @@ class NotesFiles(private val recordings: RecordingFiles) {
 
     fun transcript(m: RecordingMeta): Transcript? = read(file(m, "transcript"), Transcript.serializer())
     fun summary(m: RecordingMeta): Summary? = read(file(m, "summary"), Summary.serializer())
-    /** iOS 的裝置上草稿；Android 的草稿做好前，從 iPhone 搬過來的錄音會有。 */
-    fun draft(m: RecordingMeta): Summary? = read(file(m, "summary-apple"), Summary.serializer())
+    /** 裝置上草稿：這支手機產生的（`summary-nano`），或從 iPhone 搬過來的（`summary-apple`）；都有就用新的。 */
+    fun draft(m: RecordingMeta): Summary? =
+        listOf("summary-nano", "summary-apple").mapNotNull { read(file(m, it), Summary.serializer()) }.maxByOrNull { it.createdAt }
     fun translation(m: RecordingMeta): TranslatedNotes? = read(file(m, "translation"), TranslatedNotes.serializer())
     fun save(m: RecordingMeta, t: Transcript) = write(m, "transcript", Transcript.serializer(), t)
     fun save(m: RecordingMeta, s: Summary) = write(m, "summary", Summary.serializer(), s)
+    fun saveDraft(m: RecordingMeta, s: Summary) = write(m, "summary-nano", Summary.serializer(), s)
     fun save(m: RecordingMeta, t: TranslatedNotes) = write(m, "translation", TranslatedNotes.serializer(), t)
 
     private fun <T> read(f: File, s: KSerializer<T>): T? =

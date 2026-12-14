@@ -71,6 +71,7 @@ class RxController(private val app: Application) {
     init {
         engine.onSnapshot = { s -> main.post { snapshot = s; RxService.update(app, s) } }
         engine.onRecordingsChanged = { store.reload() }
+        engine.onRecordingSaved = notes::autoTranscribe
         engine.onLogLine = ::addEvent
         observeSystem()
         setup.onChange = ::applyTarget
@@ -171,6 +172,7 @@ class RxController(private val app: Application) {
         app.registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
             override fun onActivityResumed(a: Activity) {
                 bluetooth.refresh() // 使用者可能剛在設定裡改了權限
+                notes.onForeground()
                 engine.updateContext("app_active") { it.copy(appState = "active") }
             }
             override fun onActivityPaused(a: Activity) = engine.updateContext("app_inactive") { it.copy(appState = "inactive") }

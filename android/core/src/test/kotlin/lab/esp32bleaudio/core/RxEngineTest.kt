@@ -49,6 +49,20 @@ class RxEngineTest {
         assertNull(e.snapshot.lastError)
     }
 
+    /** 轉文字靠這個自動開始：即時那段結束一次，換成裝置的完整檔再一次。 */
+    @Test fun savedRecordingsAreReportedForTranscription() {
+        val (link, e) = make()
+        val saved = ArrayList<RecordingMeta>()
+        e.onRecordingSaved = { saved += it }
+        e.startRecording(); s.advance(1000)
+        link.setOutOfRange(true); s.advance(1000)
+        link.setOutOfRange(false); s.advance(3000)
+        e.stopRecording(); s.advance(20_000)
+        assertEquals(listOf(null, true), saved.map { it.syncedFromDevice })
+        assertEquals(1, saved.map { it.id }.toSet().size, "同一段錄音")
+        assertEquals(files.list().single(), saved.last())
+    }
+
     /** P4 驗收條件（ADR 0007）：10% 掉包 + 隨機斷線下錄完，最終檔案缺 0 frame。 */
     @Test fun dropsAndDisconnectsStillEndWithEveryFrame() {
         val (_, e) = make()

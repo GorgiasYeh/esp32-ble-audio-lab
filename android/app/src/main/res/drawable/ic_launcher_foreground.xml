@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 電子紙波形（ADR 0020） -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <!-- 設計稿是 128×128（tools/make-app-icon.swift），對應 adaptive icon 看得到的中間 72dp -->
+    <group android:translateX="18" android:translateY="18" android:scaleX="0.5625" android:scaleY="0.5625">
+        <path android:pathData="M28,24h72a4,4 0,0 1,4 4v72a4,4 0,0 1,-4 4h-72a4,4 0,0 1,-4 -4v-72a4,4 0,0 1,4 -4z" android:strokeWidth="3" android:strokeColor="#2C2C2A" android:fillColor="#F1EFE8" />
+        <path android:pathData="M34,60h4v8h-4zM42,52h4v24h-4zM50,44h4v40h-4zM58,54h4v20h-4zM66,48h4v32h-4zM74,56h4v16h-4zM82,60h4v8h-4zM90,62h4v4h-4z" android:fillColor="#2C2C2A" />
+    </group>
+</vector>

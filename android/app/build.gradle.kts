@@ -36,6 +36,8 @@ dependencies {
     implementation(libs.compose.material3)
     implementation(libs.compose.ui.tooling.preview)
     implementation(libs.mlkit.translate) // 裝置上翻譯（ADR 0021 H1）
+    implementation(libs.mlkit.speech) // 裝置上轉文字（ADR 0021 E1）
+    implementation(libs.mlkit.prompt) // 裝置上草稿，Gemini Nano（ADR 0021 G1）
     debugImplementation(libs.compose.ui.tooling)
     androidTestImplementation(libs.androidx.test.runner)
     androidTestImplementation(libs.androidx.test.ext.junit)

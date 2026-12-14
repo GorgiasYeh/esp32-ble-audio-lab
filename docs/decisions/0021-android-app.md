@@ -105,6 +105,26 @@ A1、B1、C1、D1、E1（待驗證）、F1、G1（待驗證，不支援就隱藏
 - **金鑰**：Keystore 裡的 AES-GCM 金鑰加密後存 SharedPreferences。
 - 明文連線只在 debug 版、只對 `127.0.0.1` 開放（給測試的假伺服器用）。
 
+### A5 實作補充（2026-12-14，轉文字）
+- **E1 可行，但要用串流模式**（`AudioSource.Mode.STREAMING`）。文件建議錄好的檔案用整檔模式（`fromFile`、`ONE_SHOT`），`1.0.0-beta1` 實測會漏掉大量內容，也不給時間。同一段 87 秒英文合成語音、同一個 Basic 模型：
+
+  | 做法 | 錯字率 |
+  |---|---|
+  | 整檔模式 | 55.0%（加噪音 95.7%） |
+  | 整檔模式＋自己在停頓處切段、重試 | 55.4%（加噪音 75.5%） |
+  | **串流模式**（8 倍速） | **1.1%（加噪音 1.4%）** |
+
+- 文件說串流模式要用即時速度送；實測 8 倍速沒有漏，引擎來不及時寫入端會等（pipe 滿了），所以採 8 倍速。
+- 串流模式給每個字的開始時間，`Transcription.sentences` 用標點與停頓組成句子，「點一句播放」靠這個。
+- **要麥克風權限**（`RECORD_AUDIO`）：不開麥克風，但引擎讀檔案也會檢查。畫面有說明；沒給權限或沒下載模型時不自動轉。
+- 有 Advanced（Gemini）模式的手機優先用它；**還沒在這種手機上測過**。
+- `:core` 的 `JobQueue`：一次一件；系統擋背景使用模型（`BACKGROUND_USE_BLOCKED`）時留在隊伍裡，回到前景再做。
+
+### A6 實作補充（2026-12-14，草稿）
+- `genai-prompt` 已經是正式版（1.0.0）。設定與 prompt 沿用 ADR 0018（每段 800 tokens、8 點、不產生決議與待辦）。
+- 存成 `.summary-nano.json`，不覆蓋 iPhone 的 `.summary-apple.json`；兩個都有就顯示新的。
+- 沒有 Gemini Nano 的手機顯示原因，不提供按鈕（G1 的「不支援就隱藏」）。
+
 ### A6 實作補充（2026-12-13，翻譯部分）
 - **ML Kit 的中文輸出是簡體**（輸入繁體沒問題）：目標是繁體中文時，用 Android 內建的 ICU（`Simplified-Traditional`）轉字，再用 `TaiwanWording` 換掉沒有歧義的詞（軟件 → 軟體）。不加轉換套件。
 - ML Kit 沒有網路時下載會一直等，所以下載前先檢查網路，並設 5 分鐘逾時。
@@ -123,9 +143,9 @@ A1、B1、C1、D1、E1（待驗證）、F1、G1（待驗證，不支援就隱藏
 
 ## 影響
 - 協定改版時多一個要跟上的實作：`vectors.txt` 變了，`:core` 測試會失敗（跟韌體一樣的保護）。
-- 模擬器連不到真的藍牙裝置；Gemini Nano、ML Kit GenAI 語音在模擬器上大概不能用，只能在手機驗證（ML Kit 翻譯可以在模擬器跑，A6 確認）。
+- 模擬器連不到真的藍牙裝置；Gemini Nano 在模擬器上不能用，只能在手機驗證。ML Kit 的翻譯與語音（Basic 模式）可以在模擬器跑。
 - 待驗證（A5、A6 開始前先在使用者的手機確認）：
-  - ML Kit GenAI 語音是否支援 zh-TW、辨識品質（用 `tools/asr-cer.py` 跟 iOS 比）。不支援就回到選項 E3，另外再做決定。
+  - ML Kit GenAI 語音支援 zh-TW（A5 補充）；中文辨識品質還沒量（用 `tools/asr-cer.py` 跟 iOS 比）。不支援就回到選項 E3，另外再做決定。
   - 手機是否支援 Gemini Nano Prompt API、中文輸出品質。
   - ~~ML Kit `zh` 譯文是繁體還是簡體~~：簡體，已加簡轉繁（A6 補充）。
 - 研究來源（2026-12-10）：[ML Kit GenAI Speech Recognition](https://developers.google.com/ml-kit/genai/speech-recognition/android)、

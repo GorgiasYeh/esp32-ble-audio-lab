@@ -43,13 +43,14 @@ import java.util.Date
 import java.util.Locale
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import lab.esp32bleaudio.core.JobQueue
 import lab.esp32bleaudio.core.RecordingMeta
 import lab.esp32bleaudio.core.Summary
 import lab.esp32bleaudio.core.Transcript
 import lab.esp32bleaudio.core.TranslatedNotes
 
 @Composable
-fun RecordingDetailScreen(store: RecordingStore, notes: NotesStore, m: RecordingMeta, live: Boolean, onBack: () -> Unit, onSettings: () -> Unit) {
+fun RecordingDetailScreen(store: RecordingStore, notes: NotesStore, m: RecordingMeta, live: Boolean, onBack: (() -> Unit)?, onSettings: () -> Unit) {
     val t = notes.transcripts[m.id]
     val tr = notes.translations[m.id]
     var showTranslated by rememberSaveable(m.id) { mutableStateOf(false) }
@@ -62,7 +63,7 @@ fun RecordingDetailScreen(store: RecordingStore, notes: NotesStore, m: Recording
     val lines = shown?.segments?.takeIf { it.size == t?.segments?.size }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
-            TextButton(onClick = onBack, contentPadding = PaddingValues(0.dp)) { Text("‹ 錄音") }
+            if (onBack != null) TextButton(onClick = onBack, contentPadding = PaddingValues(0.dp)) { Text("‹ 錄音") }
             Text((shown?.summary ?: notes.summaries[m.id]?.content ?: shown?.draft ?: notes.drafts[m.id]?.content)?.title ?: "第 ${m.session} 段", style = MaterialTheme.typography.titleLarge)
             Note("${dateText(m)}・${minSec(m.durationMs)}")
         }
@@ -81,17 +82,15 @@ fun RecordingDetailScreen(store: RecordingStore, notes: NotesStore, m: Recording
             }
         }
         item { SummarySection(notes, m, t, shown?.summary, onSettings) }
-        notes.drafts[m.id]?.let { d ->
-            item { Section("草稿（iPhone 上產生）") { SummaryContent(shown?.draft ?: d.content); Note("小模型可能把例子歸錯，重要內容請對照逐字稿或 Claude 摘要。") } }
-        }
+        item { DraftSection(notes, m, t, shown?.draft) }
         if (t != null && t.segments.isNotEmpty()) item { TranslationSection(notes, m, t) }
         item {
             Text("逐字稿", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            TranscribeControls(notes, m, t, live)
             when {
-                t == null -> Note("還沒有逐字稿。Android 的轉文字還沒做，要先在手機上確認支援繁體中文。")
+                t == null -> {}
                 t.segments.isEmpty() -> Note("沒有辨識到說話。")
                 else -> {
-                    if (t.isStale(m)) Text("⚠ 錄音檔更新過，逐字稿可能不完整", color = WarnOrange, style = MaterialTheme.typography.bodySmall)
                     Note("${t.locale}・${t.engine}。點一句從那裡播放，長按可以翻譯或拷貝。")
                     OutlinedButton(onClick = { notes.shareTranscript(m) }) { Text("分享逐字稿") }
                 }
@@ -116,7 +115,6 @@ fun RecordingDetailScreen(store: RecordingStore, notes: NotesStore, m: Recording
             confirmButton = { TextButton(onClick = notes::closeLineTranslation) { Text("好") } },
         )
     }
-    ErrorDialog(store.error) { store.error = null }
     ErrorDialog(notes.error) { notes.error = null }
 }
 
@@ -138,6 +136,66 @@ private fun SentenceRow(line: Transcript.Line.Sentence, text: String, onPlay: ()
             DropdownMenuItem({ Text("從這裡播放") }, { menu = false; onPlay() })
             DropdownMenuItem({ Text("拷貝") }, { menu = false; clipboard.setPrimaryClip(ClipData.newPlainText("逐字稿", text)) })
         }
+    }
+}
+
+/** 轉文字的按鈕、進度、錯誤。已經有逐字稿時按鈕是「重新轉文字」。 */
+@Composable
+private fun TranscribeControls(notes: NotesStore, m: RecordingMeta, t: Transcript?, live: Boolean) {
+    val start = rememberSpeechPermission(notes) { notes.transcribe(m) }
+    val job = notes.transcribing[m.id]
+    val stale = t?.isStale(m) == true
+    Column(Modifier.padding(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (stale && job == null) Text("⚠ 錄音檔更新過，逐字稿可能不完整", color = WarnOrange, style = MaterialTheme.typography.bodySmall)
+        when {
+            job != null -> JobProgress(job, "轉文字中…")
+            notes.speechState == ModelState.UNSUPPORTED -> if (t == null) Note("這支手機不支援繁體中文語音辨識。")
+            t == null || stale -> Button(onClick = start, enabled = !live) { Text(if (t == null) "轉文字" else "重新轉文字") }
+            else -> OutlinedButton(onClick = start, enabled = !live) { Text("重新轉文字") }
+        }
+        notes.transcribeErrors[m.id]?.let { Text("⚠ $it", color = WarnOrange, style = MaterialTheme.typography.bodySmall) }
+        if (job == null && t == null) when (notes.speechState) {
+            ModelState.NEEDS_PERMISSION -> Note(SPEECH_PERMISSION_NOTE)
+            ModelState.NEEDS_DOWNLOAD, ModelState.DOWNLOADING -> Note("第一次要下載語音模型（約 57 MB），系統會再問一次。在手機上辨識，錄音不離開手機。")
+            else -> {}
+        }
+    }
+}
+
+@Composable
+private fun DraftSection(notes: NotesStore, m: RecordingMeta, t: Transcript?, translated: Summary.Content?) {
+    val d = notes.drafts[m.id]
+    val job = notes.drafting[m.id]
+    val hasText = t != null && t.segments.isNotEmpty()
+    Section("草稿（手機上・免費）") {
+        if (d != null) SummaryContent(translated ?: d.content)
+        if (d != null && t != null && d.isStale(t)) Text("⚠ 逐字稿更新過，草稿可能過期", color = WarnOrange, style = MaterialTheme.typography.bodySmall)
+        when {
+            job != null -> JobProgress(job, "手機上整理中…")
+            notes.nanoState == ModelState.UNSUPPORTED -> if (d == null) Note("這支手機沒有 Gemini Nano，不能產生草稿。可以用上面的 Claude 摘要。")
+            else -> OutlinedButton(onClick = { notes.draft(m) }, enabled = hasText) {
+                Text((if (d == null) "產生草稿" else "重新產生草稿") + if (notes.nanoState == ModelState.NEEDS_DOWNLOAD) "（先下載模型）" else "")
+            }
+        }
+        notes.draftErrors[m.id]?.let { Text("⚠ $it", color = WarnOrange, style = MaterialTheme.typography.bodySmall) }
+        if (d != null) Note("${if (d.model.startsWith("apple")) "iPhone 上產生" else d.model}・小模型可能把例子歸錯，重要內容請對照逐字稿或 Claude 摘要。")
+        else if (notes.nanoState != ModelState.UNSUPPORTED) Note("不用網路、不花錢，逐字稿不離開手機。只整理重點，不產生決議與待辦。")
+    }
+}
+
+@Composable
+private fun JobProgress(job: NotesStore.Job, running: String) {
+    Text(
+        when {
+            job.state == JobQueue.State.QUEUED -> "排隊中…"
+            job.state == JobQueue.State.WAITING_FOREGROUND -> "等 App 回到畫面上再繼續"
+            job.downloading -> "下載模型中…"
+            else -> running
+        },
+    )
+    val p = job.progress
+    if (job.state == JobQueue.State.RUNNING) {
+        if (p == null) LinearProgressIndicator(Modifier.fillMaxWidth()) else LinearProgressIndicator({ p }, Modifier.fillMaxWidth())
     }
 }
 

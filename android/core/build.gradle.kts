@@ -18,4 +18,5 @@ tasks.test {
     systemProperty("vectorsFile", rootProject.file("../firmware/components/bap_proto/test/vectors.txt").absolutePath)
     // 摘要的 prompt 要跟 iOS 一樣
     systemProperty("summarizerSwift", rootProject.file("../shared/BLEAudioKit/Sources/NotesKit/Summarizer.swift").absolutePath)
+    systemProperty("appleSummarizerSwift", rootProject.file("../shared/BLEAudioKit/Sources/NotesKit/AppleSummarizer.swift").absolutePath)
 }

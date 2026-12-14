@@ -2,6 +2,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <!-- 找裝置交給 CompanionDeviceManager，不需要 BLUETOOTH_SCAN 或位置權限 -->
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <!-- 不開麥克風：ML Kit 語音辨識讀錄音檔也要求這個權限（ADR 0021 A5） -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
     <!-- 只用來呼叫 Claude API -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />

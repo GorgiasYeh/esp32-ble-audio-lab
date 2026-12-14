@@ -5,19 +5,25 @@ import android.text.format.Formatter
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
@@ -26,9 +32,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -46,20 +54,36 @@ import lab.esp32bleaudio.core.RecordingMeta
 @Composable
 fun RecordingsScreen(store: RecordingStore, notes: NotesStore, liveId: String?, openId: String?, onOpen: (String?) -> Unit, onSettings: () -> Unit) {
     LaunchedEffect(store.items) { notes.load(store.items) }
-    // 每次都從清單拿最新的（同步回來後 frames、標記會變）；被刪掉就回清單
-    store.items.firstOrNull { it.id == openId }?.let { m ->
-        BackHandler { onOpen(null) }
-        return RecordingDetailScreen(store, notes, m, live = m.id == liveId, onBack = { onOpen(null) }, onSettings = onSettings)
-    }
-    var deleting by remember { mutableStateOf<RecordingMeta?>(null) }
     LaunchedEffect(liveId) { store.reload() }
+    // 每次都從清單拿最新的（同步回來後 frames、標記會變）；被刪掉就回清單
+    val open = store.items.firstOrNull { it.id == openId }
+    val listState = rememberLazyListState()
+    @Composable fun Detail(m: RecordingMeta, onBack: (() -> Unit)?) =
+        key(m.id) { RecordingDetailScreen(store, notes, m, live = m.id == liveId, onBack = onBack, onSettings = onSettings) }
 
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    if (open != null) BackHandler { onOpen(null) }
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        // 寬螢幕（展開的摺疊機、平板）左邊清單、右邊詳細頁；窄螢幕一次一頁。跟 iOS 相同
+        if (maxWidth >= 680.dp) Row {
+            Box(Modifier.width(340.dp)) { RecordingList(store, notes, liveId, openId, listState, onOpen) }
+            VerticalDivider()
+            Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.Center) {
+                if (open != null) Detail(open, null) else Note("左邊點一段錄音，看逐字稿與摘要。")
+            }
+        } else if (open != null) Detail(open) { onOpen(null) } else RecordingList(store, notes, liveId, null, listState, onOpen)
+    }
+    ErrorDialog(store.error) { store.error = null }
+}
+
+@Composable
+private fun RecordingList(store: RecordingStore, notes: NotesStore, liveId: String?, selectedId: String?, state: LazyListState, onOpen: (String) -> Unit) {
+    var deleting by remember { mutableStateOf<RecordingMeta?>(null) }
+    LazyColumn(Modifier.fillMaxSize(), state, contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item { Text("錄音", style = MaterialTheme.typography.titleLarge) }
         if (store.items.isEmpty()) item { Note("還沒有錄音。到「裝置」分頁按 PWR 或「開始錄音」。") }
         items(store.items, key = { it.id }) { m ->
             // 接收中的那段還在寫，不能刪
-            RecordingRow(store, notes, m, live = m.id == liveId, onOpen = { onOpen(m.id) }, onDelete = { deleting = m })
+            RecordingRow(store, notes, m, live = m.id == liveId, selected = m.id == selectedId, onOpen = { onOpen(m.id) }, onDelete = { deleting = m })
         }
     }
 
@@ -74,14 +98,16 @@ fun RecordingsScreen(store: RecordingStore, notes: NotesStore, liveId: String?, 
             dismissButton = { TextButton(onClick = { deleting = null }) { Text("取消") } },
         )
     }
-    ErrorDialog(store.error) { store.error = null }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun RecordingRow(store: RecordingStore, notes: NotesStore, m: RecordingMeta, live: Boolean, onOpen: () -> Unit, onDelete: () -> Unit) {
+private fun RecordingRow(store: RecordingStore, notes: NotesStore, m: RecordingMeta, live: Boolean, selected: Boolean, onOpen: () -> Unit, onDelete: () -> Unit) {
     val current = store.playingId == m.id
-    Card(onClick = onOpen, modifier = Modifier.fillMaxWidth()) {
+    Card(
+        onClick = onOpen, modifier = Modifier.fillMaxWidth(),
+        colors = if (selected) CardDefaults.cardColors(MaterialTheme.colorScheme.secondaryContainer) else CardDefaults.cardColors(),
+    ) {
         Column(Modifier.padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 val playing = current && !store.paused
@@ -102,6 +128,8 @@ private fun RecordingRow(store: RecordingStore, notes: NotesStore, m: RecordingM
                         if (m.lostFrames > 0) Tag("缺 ${m.lostFrames} frame", WarnOrange)
                         if (!m.complete && !live) Tag("未完整", WarnOrange)
                         when (m.id) {
+                            in notes.transcribing -> Tag("轉文字中", MaterialTheme.colorScheme.onSurfaceVariant)
+                            in notes.drafting -> Tag("草稿整理中", MaterialTheme.colorScheme.onSurfaceVariant)
                             in notes.summarizing -> Tag("整理中", MaterialTheme.colorScheme.onSurfaceVariant)
                             in notes.summaries -> Tag("摘要", MaterialTheme.colorScheme.primary)
                             in notes.drafts -> Tag("草稿", MaterialTheme.colorScheme.primary)
