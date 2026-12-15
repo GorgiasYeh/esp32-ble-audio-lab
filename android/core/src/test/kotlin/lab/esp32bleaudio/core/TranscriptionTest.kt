@@ -51,6 +51,22 @@ class TranscriptionTest {
         assertEquals(1, lines(chars("甲".repeat(10), 0) + chars("乙", 3000)).size, "短句不在短停頓換句")
     }
 
+    /** 中文引擎把整串話當一個「字」：在標點切開，時間按字數分。 */
+    @Test fun longChinesePhrasesAreSplitAtPunctuation() {
+        val phrase = "今天先講外殼，蓋子關不起來。" + "電池太厚，".repeat(30) + "所以改成兩毫米高的盒子？"
+        val w = listOf(Word(phrase, 10_000), Word("好", 10_000 + phrase.length * 200L))
+        val s = Transcription.sentences(w, 1_000_000)
+        assertEquals("今天先講外殼，蓋子關不起來。", s[0].text)
+        assertEquals(10.0, s[0].start)
+        assertTrue(s.size > 3 && s.all { it.text.length <= 101 }, "$s")
+        assertEquals(s.map { it.start }.sorted(), s.map { it.start })
+        assertEquals(phrase + "好", s.joinToString("") { it.text }, "沒有漏字")
+        assertEquals(10.0 + 14 * 0.2, s[1].start, 0.01)
+        assertEquals(1, Transcription.sentences(listOf(Word("沒有標點的一長串話".repeat(3), 0)), 1_000_000).size)
+        val run = Transcription.sentences(listOf(Word("沒有標點的一長串話".repeat(40), 0)), 1_000_000)
+        assertTrue(run.size > 1 && run.all { it.text.length <= 150 }, "${run.map { it.text.length }}")
+    }
+
     @Test fun englishKeepsSpacesAndDecimals() {
         val w = listOf(Word("It", 0), Word(" costs", 200), Word("3.", 600), Word("5", 700), Word("dollars.", 900), Word("OK", 1000), Word("好", 1200))
         assertEquals(listOf("It costs 3. 5 dollars.", "OK好"), lines(w))

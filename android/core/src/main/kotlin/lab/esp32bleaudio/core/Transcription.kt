@@ -49,7 +49,8 @@ object Transcription {
      * 把一個個字組成句子：句末標點、停頓一秒以上就換句。引擎不一定給標點，所以句子變長後，短一點的停頓或逗號也換句。
      * 只有每個字的開始時間，停頓用「下一個字的開始」估計。
      */
-    internal fun sentences(words: List<SpeechEngine.Word>, durationMs: Long): List<Transcript.Segment> {
+    internal fun sentences(heard: List<SpeechEngine.Word>, durationMs: Long): List<Transcript.Segment> {
+        val words = splitPhrases(heard)
         val out = ArrayList<Transcript.Segment>()
         var text = ""
         var start = 0L
@@ -72,6 +73,21 @@ object Transcription {
             }
         }
         return out
+    }
+
+    /**
+     * 中文沒有空白，引擎給的「字」其實是兩個停頓之間的一整串（2026-12-15 實測常常 100–500 字）。
+     * 在中文標點後面切開，時間按字數分到這串的時間裡（估計值，講話速度大致平均）。
+     */
+    internal fun splitPhrases(words: List<SpeechEngine.Word>): List<SpeechEngine.Word> = words.flatMapIndexed { i, w ->
+        val text = w.text.trim()
+        if (text.length <= 20) return@flatMapIndexed listOf(w)
+        val pieces = Regex("[^，。？！、；：]+[，。？！、；：]*").findAll(text).flatMap { it.value.chunked(50) }.toList() // 沒有標點的長串也切，句子才不會太長
+        if (pieces.size < 2) return@flatMapIndexed listOf(w)
+        val next = words.getOrNull(i + 1)?.startMs
+        val span = minOf(next?.let { it - w.startMs } ?: Long.MAX_VALUE, text.length * 250L).coerceAtLeast(0)
+        var offset = 0
+        pieces.map { p -> SpeechEngine.Word(p, w.startMs + span * offset / text.length).also { offset += p.length } }
     }
 
     /** 中文直接接，英文字之間補空白。 */
