@@ -224,6 +224,16 @@ void ble_set_low_power(bool on) {
     if (!on || !esp_timer_is_active(s_settle)) apply_conn_params();
 }
 
+/// E4 要量測的參數：Data Length 251、2M PHY、連線間隔 15–30 ms（iOS 會自己決定最後的值）。
+/// 加密完成後才送：Samsung（Android 15）配對時自己會改連線間隔，跟裝置一連上就送的更新撞在一起，
+/// 控制器 assert（llc_con_upd.c 299），之後加密失敗、配對不成功（2026-12-17 Galaxy A36 實測）。iPhone 不會這麼早改，所以之前沒遇到。
+static void tune_link(uint16_t h) {
+    ble_hs_hci_util_set_data_len(h, 251, 2120);
+    ble_gap_set_prefered_le_phy(h, BLE_GAP_LE_PHY_2M_MASK, BLE_GAP_LE_PHY_2M_MASK, 0);
+    struct ble_gap_upd_params p = FAST;
+    ble_gap_update_params(h, &p);
+}
+
 /// 連線完成加密：沒有使用中的連線就成為使用中；已經有了就斷開這條（同一時間只服務一支手機）。
 static void became_secure(slot_t *sl) {
     sl->secure = true;
@@ -234,6 +244,7 @@ static void became_secure(slot_t *sl) {
         s_mtu = sl->mtu;
         s_secure = true;
         ESP_LOGI(TAG, "使用中的連線 handle=%d", sl->handle);
+        tune_link(sl->handle);
         s_cb.mtu(s_mtu);
         esp_timer_stop(s_settle);
         esp_timer_start_once(s_settle, 10 * 1000 * 1000);
@@ -371,13 +382,7 @@ static int gap_event(struct ble_gap_event *ev, void *arg) {
         sl->cccd = false;
         sl->secure = false;
         ESP_LOGI(TAG, "已連線 handle=%d（%d / %d 條）", h, conn_count(), SLOTS);
-        // E4 要量測的參數：Data Length 251、2M PHY、連線間隔 15–30 ms（iOS 會自己決定最後的值）
-        ble_hs_hci_util_set_data_len(h, 251, 2120);
-        ble_gap_set_prefered_le_phy(h, BLE_GAP_LE_PHY_2M_MASK, BLE_GAP_LE_PHY_2M_MASK, 0);
-        {
-            struct ble_gap_upd_params p = FAST;
-            ble_gap_update_params(h, &p);
-        }
+        // 連線調整（Data Length、PHY、連線間隔）等加密完成才做，見 tune_link()
         if (check_secure(h)) {
             became_secure(sl);  // 關閉安全機制時
         } else {
