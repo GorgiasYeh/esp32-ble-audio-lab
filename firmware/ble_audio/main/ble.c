@@ -203,12 +203,16 @@ static bool check_secure(uint16_t handle) {
 static const struct ble_gap_upd_params FAST = {.itvl_min = 12, .itvl_max = 24, .latency = 0, .supervision_timeout = 400};
 static const struct ble_gap_upd_params SLOW = {.itvl_min = 80, .itvl_max = 100, .latency = 4, .supervision_timeout = 500};
 static volatile bool s_low_power;
+static volatile bool s_params_pending;  // 上一次更新還沒完成時被拒絕（EALREADY），等它完成再送
 static esp_timer_handle_t s_settle;
 
+/// 停止錄音的瞬間是待機（送 SLOW），約 0.1 s 後傳檔開始又要 FAST；SLOW 還在進行時 FAST 會被拒絕（EALREADY）。
+/// 以前直接忽略，結果整段傳檔都在 125 ms 間隔（約 7 KB/s，30 分鐘的錄音同步要 7 分鐘；2026-12-17 從 log 發現）。
 static void apply_conn_params(void) {
     if (s_conn == BLE_HS_CONN_HANDLE_NONE) return;
     struct ble_gap_upd_params p = s_low_power ? SLOW : FAST;
     int rc = ble_gap_update_params(s_conn, &p);
+    s_params_pending = rc == BLE_HS_EALREADY;
     if (rc != 0 && rc != BLE_HS_EALREADY) ESP_LOGW(TAG, "更新連線參數失敗 rc=%d", rc);
 }
 
@@ -479,6 +483,10 @@ static int gap_event(struct ble_gap_event *ev, void *arg) {
         if (ble_gap_conn_find(ev->conn_update.conn_handle, &d) == 0)
             ESP_LOGI(TAG, "連線間隔 %.2f ms、latency %d、timeout %d ms", d.conn_itvl * 1.25, d.conn_latency,
                      d.supervision_timeout * 10);
+        if (s_params_pending && ev->conn_update.conn_handle == s_conn) {
+            ESP_LOGI(TAG, "補送被擋下的連線參數（%s）", s_low_power ? "待機" : "快速");
+            apply_conn_params();
+        }
         return 0;
     }
     case BLE_GAP_EVENT_PHY_UPDATE_COMPLETE:
