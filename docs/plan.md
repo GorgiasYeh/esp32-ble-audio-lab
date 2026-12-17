@@ -478,7 +478,7 @@ Apple Translation framework 在手機上翻逐字稿、Claude 摘要、草稿：
 - [x] 裝置上翻譯：`TranslatedNotes` 放 `:core`（共 120 項測試）、`NotesTranslator`（ML Kit）、詳細頁翻譯區塊、原文／譯文切換、長按翻譯一句、設定頁預設語言。
 - [x] 模擬器實測（ML Kit 在模擬器能跑）：沒有網路時的錯誤、下載模型、翻譯、切換；51 分鐘逐字稿（107 段、20,743 字）12 秒內翻完、沒有漏翻；Swift 讀得懂 Android 存的翻譯檔。Android 測試共 9 項。
   - 譯文品質比 Apple 翻譯字面，專有名詞會錯（磁吸環貼片 → magic absorbing loop patch），只適合對照大意。
-- [ ] 確認手機支援 Gemini Nano Prompt API
+- [ ] 確認手機支援 Gemini Nano Prompt API（2026-12-17：Galaxy A36 **沒有**；要找有 AICore 的手機）
 - [x] 裝置上草稿程式（2026-12-14）：`DraftSummarizer` 放 `:core`（prompt 有測試跟 Swift 比對）、`GeminiNano`、詳細頁草稿區、設定開關。模擬器沒有 Gemini Nano，畫面流程是用假模型測的；真的模型沒跑過。
 - [ ] 手機：Gemini Nano 的草稿品質
 
