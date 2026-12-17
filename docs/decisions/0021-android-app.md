@@ -100,7 +100,7 @@ A1、B1、C1、D1、E1（待驗證）、F1、G1（待驗證，不支援就隱藏
 
 ### A4 實機補充（2026-12-17，Galaxy A36 + 板子）
 - **韌體改了**：連線調整（Data Length 251、2M PHY、連線間隔）原本一連上就送，跟 Samsung 配對時自己發起的連線參數更新衝突，ESP32-S3 控制器 assert（`llc_con_upd.c 299`），接著加密失敗。改成在 `became_secure()` 才送（`tune_link()`），配對成功。iPhone 之前沒遇到，因為它不會在配對中改連線間隔。
-- **Samsung 不顯示比對數字**：CompanionDeviceManager 登記過的裝置，系統會自動接受數字比對、不跳視窗。只有板子上的確認，沒有「兩邊數字一樣」的檢查，ADR 0012 防中間人的前提少了一半。待改：App 收 `ACTION_PAIRING_REQUEST` 自己顯示數字。
+- **Samsung 不顯示比對數字**：CompanionDeviceManager 登記過的裝置，系統會自動接受數字比對、不跳視窗。只有板子上的確認，沒有「兩邊數字一樣」的檢查，ADR 0012 防中間人的前提少了一半。已改：App 收 `ACTION_PAIRING_REQUEST`（只讀數字、不回應也不攔截），在「配對」區大字顯示；實機確認跟板子相同（2026-12-17）。
 
 ### A5 實作補充（2026-12-13，摘要部分；轉文字等手機）
 - **`Summarizer` 放 `:core`**：SDK 是純 JVM，可以在 Mac 上用真的 SDK 打本機假伺服器測。prompt 兩個平台各有一份，測試會讀 `Summarizer.swift` 比對。

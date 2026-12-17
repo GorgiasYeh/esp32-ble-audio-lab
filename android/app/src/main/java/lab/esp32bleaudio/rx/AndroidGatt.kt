@@ -19,12 +19,16 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.os.Build
 import android.util.Log
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
 import java.util.UUID
 import lab.esp32bleaudio.core.Bytes
 import lab.esp32bleaudio.core.GattClient
 import lab.esp32bleaudio.core.GattLink
+import lab.esp32bleaudio.core.PairingCode
 import lab.esp32bleaudio.core.ProtocolV2
 import lab.esp32bleaudio.core.Scheduler
 
@@ -137,10 +141,16 @@ class AndroidGatt(
 class BluetoothMonitor(private val context: Context, private val link: GattLink, private val target: () -> String?) {
     private val adapter: BluetoothAdapter? = context.getSystemService(BluetoothManager::class.java)?.adapter
 
+    /** 配對中、要跟裝置比對的數字（「857 467」）；配對結束後是 null。 */
+    var pairingCode by mutableStateOf<String?>(null); private set
+
     init {
         val filter = IntentFilter().apply {
             addAction(BluetoothAdapter.ACTION_STATE_CHANGED)
             addAction(BluetoothDevice.ACTION_BOND_STATE_CHANGED)
+            // 系統的配對視窗不一定會跳（Samsung 對 CompanionDeviceManager 登記過的裝置直接接受），App 自己顯示數字。
+            // 只讀數字，不回應也不攔截，系統照常處理。
+            addAction(BluetoothDevice.ACTION_PAIRING_REQUEST)
             if (Build.VERSION.SDK_INT >= 36) addAction(BluetoothDevice.ACTION_KEY_MISSING)
         }
         context.registerReceiver(object : BroadcastReceiver() {
@@ -148,12 +158,16 @@ class BluetoothMonitor(private val context: Context, private val link: GattLink,
                 if (i.action == BluetoothAdapter.ACTION_STATE_CHANGED) return refresh()
                 val d = IntentCompat.getParcelableExtra(i, BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
                 if (d == null || d.address != target()) return
-                if (i.action == BluetoothDevice.ACTION_BOND_STATE_CHANGED) {
-                    when (i.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE, -1)) {
-                        BluetoothDevice.BOND_BONDED -> link.onBond(true)
-                        BluetoothDevice.BOND_NONE -> link.onBond(false)
+                when (i.action) {
+                    BluetoothDevice.ACTION_PAIRING_REQUEST -> pairingCode = PairingCode.display(
+                        i.getIntExtra(BluetoothDevice.EXTRA_PAIRING_VARIANT, -1), i.getIntExtra(BluetoothDevice.EXTRA_PAIRING_KEY, -1),
+                    )
+                    BluetoothDevice.ACTION_BOND_STATE_CHANGED -> when (i.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE, -1)) {
+                        BluetoothDevice.BOND_BONDED -> { pairingCode = null; link.onBond(true) }
+                        BluetoothDevice.BOND_NONE -> { pairingCode = null; link.onBond(false) }
                     }
-                } else link.onKeyMissing()
+                    else -> link.onKeyMissing()
+                }
             }
         }, filter)
         refresh()

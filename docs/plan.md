@@ -455,7 +455,7 @@ Apple Translation framework 在手機上翻逐字稿、Claude 摘要、草稿：
 - [ ] 手機 + mac-sim，再手機 + 板子
   - 2026-12-17 手機（Galaxy A36）+ 板子：第一次**配對失敗**。板子 log 有控制器 assert（`llc_con_upd.c 299`），手機 log 是加密失敗（`SMP_ENC_FAIL`）。原因是板子一連上就要求更新連線參數，跟 Samsung 配對時自己改的連線間隔撞在一起（手機回報 status 36 = 程序衝突）。韌體改成**加密完成才調整連線**（Data Length、PHY、連線間隔）後，配對成功、加密 16 bytes、已綁定，同步舊段與錄 7 秒自動傳檔都正常。
   - [ ] iPhone 用新韌體重測一次配對與重連（連線調整變晚了）
-  - [ ] **Samsung 不顯示數字**：App 經 CompanionDeviceManager 登記過，系統直接接受數字比對（`canBondWithoutDialog = true`），使用者只能在板子上按確認、沒得比對。要讓 App 自己顯示數字（ADR 0012 的保護才成立）
+  - [x] **Samsung 不顯示數字**：App 經 CompanionDeviceManager 登記過，系統直接接受數字比對（`canBondWithoutDialog = true`），使用者只能在板子上按確認、沒得比對。改成 App 收 `ACTION_PAIRING_REQUEST` 自己大字顯示數字（`PairingCode`，`:core` 138 項）。2026-12-17 實機：手機顯示的數字跟板子相同，配對成功。
 
 ### A5 轉文字、Claude 摘要
 - [x] ML Kit GenAI 語音支援台灣華語（2026-12-14，模擬器查詢）：語言代碼要寫 `cmn-Hant-TW`，寫 `zh-TW` 會回「不支援」。模型 56.54 MB，系統會跳視窗問。
