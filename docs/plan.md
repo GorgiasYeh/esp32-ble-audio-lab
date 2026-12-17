@@ -454,7 +454,7 @@ Apple Translation framework 在手機上翻逐字稿、Claude 摘要、草稿：
 - [ ] App 被系統終止後由裝置喚醒（iOS 的狀態還原；Android 可用 `CompanionDeviceService`）：先看實機上前景服務夠不夠
 - [ ] 手機 + mac-sim，再手機 + 板子
   - 2026-12-17 手機（Galaxy A36）+ 板子：第一次**配對失敗**。板子 log 有控制器 assert（`llc_con_upd.c 299`），手機 log 是加密失敗（`SMP_ENC_FAIL`）。原因是板子一連上就要求更新連線參數，跟 Samsung 配對時自己改的連線間隔撞在一起（手機回報 status 36 = 程序衝突）。韌體改成**加密完成才調整連線**（Data Length、PHY、連線間隔）後，配對成功、加密 16 bytes、已綁定，同步舊段與錄 7 秒自動傳檔都正常。
-  - [ ] iPhone 用新韌體重測一次配對與重連（連線調整變晚了）
+  - [x] iPhone 用新韌體重測（2026-12-17，第二塊板子、iPhone 14 Pro）：已綁定的 iPhone 連上即加密、自動重連，連線調整在加密後正常（2M PHY、MTU 527），錄 7 秒自動同步；沒有控制器 assert。
   - [x] **Samsung 不顯示數字**：App 經 CompanionDeviceManager 登記過，系統直接接受數字比對（`canBondWithoutDialog = true`），使用者只能在板子上按確認、沒得比對。改成 App 收 `ACTION_PAIRING_REQUEST` 自己大字顯示數字（`PairingCode`，`:core` 138 項）。2026-12-17 實機：手機顯示的數字跟板子相同，配對成功。
 
 ### A5 轉文字、Claude 摘要
