@@ -28,7 +28,7 @@ E0.7 的 `ble_audio` 已經有畫面模型（`bap_ui_t`：待機、錄音中、�
   - 最小字用 Medium、門檻 0.5（當初在 16 px 試出來的）：門檻太低，筆畫密的字（電、標）會糊在一起；太高，細橫線會斷掉（`-` 會消失）。
   - `CTFontCreateWithName` 找不到字型時會默默換成 Helvetica，所以腳本會檢查 PostScript 名稱。
 - **3(b)**：指令序列照抄官方範例，因為我們已經在板子上看過它正常運作。
-  - 兩組 LUT 用腳本從官方原始碼逐 byte 抽出並比對。手抄時曾多抄了零，是編譯器的 excess elements 警告抓到的。
+  - 兩組 LUT（波形表）由 `scripts/make-epd-lut.py` 在建置時從 `reference/` 的官方範例抽出，並比對 SHA-256；官方 repo 沒有授權檔，所以不進版控。編譯韌體前要先跑 `scripts/fetch-reference.sh`。
   - SPI 時脈從 40 MHz 降到 20 MHz，5000 bytes 只多約 1 ms。
 
 刷新策略（`display.c`）：

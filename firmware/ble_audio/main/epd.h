@@ -1,5 +1,6 @@
 // 1.54 吋電子紙 200×200（SSD1681 類控制器）驅動。
-// 移植自官方 V2/11_FactoryProgram 的 port_bsp/port_display.cpp（指令序列與 LUT 照抄，改成 C、改成不分配全域 buffer）。
+// 移植自官方 V2/11_FactoryProgram 的 port_bsp/port_display.cpp：
+// 指令順序參考官方範例，改寫成 C、不分配全域 buffer；波形表在建置時抽出，不放在這個 repo。
 #pragma once
 
 #include <stdint.h>
