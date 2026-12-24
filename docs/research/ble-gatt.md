@@ -5,7 +5,7 @@ v0.3 = v0.2 + 配對與加密（ADR 0012：Control `0x06 unpair`、所有 charac
 - 位元組範例測試：`shared/BLEAudioKit/Tests/BLEAudioKitTests/ProtocolV2Tests.swift`
 - 韌體：`firmware/components/bap_proto`（編解碼）、`firmware/components/bap_device`（裝置行為）。Swift 產生 `firmware/components/bap_proto/test/vectors.txt`，C 測試逐 byte 比對（ADR 0008）；Android `android/core` 的 Kotlin 版也逐字比對（ADR 0021）
 
-E0.5 用的 v0.1 已在 P2 移除（見 git 歷史 c0c3903 以前的版本）。
+E0.5 用的 v0.1 已在 P2 移除（見 git 歷史 9efaaca 以前的版本）。
 
 ## 原則
 - 音訊當作**資料**走自訂 GATT，不做成 HFP / 藍牙麥克風，避免通話時被系統接管。
