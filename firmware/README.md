@@ -35,6 +35,7 @@ cd shared/BLEAudioKit && UPDATE_VECTORS=1 swift test --filter GoldenVectorTests
 
 ## 編譯韌體
 ```sh
+scripts/fetch-reference.sh   # 只要一次：電子紙波形表在建置時從官方範例抽出
 cd firmware/ble_audio
 idf.py set-target esp32s3   # sdkconfig 已記錄，只有第一次需要
 idf.py build
